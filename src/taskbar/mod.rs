@@ -22,7 +22,8 @@ use crate::flyout::{meter_fraction, short_name};
 /// Puts the widget on the taskbar (or keeps it there). Any thread.
 pub fn start(app: &AppHandle) {
     let app = *app;
-    widget::start(Arc::new(move || Box::new(AppSource { app, output: None }) as Box<dyn Source>));
+    // Created on the widget's thread, which then has COM for reading the device's form factor.
+    widget::start(Arc::new(move || Box::new(AppSource { app, output: None, _com: crate::audio::ComGuard::new() }) as Box<dyn Source>));
 }
 
 pub fn set_enabled(app: &AppHandle, on: bool) {
@@ -37,6 +38,7 @@ struct AppSource {
     app: AppHandle,
     /// The playing device's id and name, as last shown.
     output: Option<(Option<String>, Option<String>)>,
+    _com: crate::audio::ComGuard,
 }
 
 impl Source for AppSource {

@@ -3,6 +3,11 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.11.0 — 2026-11-30
+- New taskbar widget, next to the tray icons on every monitor's taskbar: the output device and live meters for Game, Chat, Media, Aux and the mic
+- Click the device to pick another output, or scroll over it to switch to the next one; click the meters for the quick controls, or scroll over them for the master volume. Right-click for more
+- It makes room for other apps' taskbar widgets (such as BatteryHub's) and can be turned off under Settings → General → Taskbar widget
+
 ## 0.10.4 — 2026-11-27
 - The switches under Settings → General (Launch at Windows sign-in, Set Windows default devices) and Settings → Updates react to clicks again
 - The title bar and taskbar show Smowaudio's icon instead of Windows' generic one

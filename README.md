@@ -7,8 +7,8 @@ A lightweight replacement for SteelSeries Sonar / Elgato Wave Link / Voicemeeter
 - **Virtual Mic:** Noise Removal (DeepFilterNet3 AI) → Noise Gate → Equalizer → Compressor → output gain.
 - **Per-app routing:** drag any app onto a channel in the Apps tab. Windows remembers it.
 - **Tray flyout:** left-click the tray icon for channel and master volumes and mutes, the output device, and mic mute/listen.
-- **Taskbar widget:** the output device and live meters for Game, Chat, Media, Aux and the mic, on the taskbar
-  next to the tray icons. Click the device to pick another output, the meters for the flyout; scroll over the
+- **Taskbar widget:** the output device and live meters for Game, Chat, Media, Aux and the mic, on every
+  monitor's taskbar next to the tray icons. Click the device to pick another output, the meters for the flyout; scroll over the
   device to switch outputs, over the meters for the master volume. Turn it off in Settings → General.
 - **Keyboard shortcuts:** bind almost everything in Settings (volumes, mutes, every mic filter, push to talk,
   output device). Nothing is bound by default. A small overlay in the top-right corner confirms each change.

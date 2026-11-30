@@ -1,15 +1,18 @@
-//! The taskbar strip itself: a layered child window of Explorer's taskbar (`Shell_TrayWnd`),
-//! left of the notification area, drawn here pixel by pixel (GDI only draws the text) and handed
-//! to Windows with `UpdateLayeredWindow`. It shows what a [`Source`] reads and hands clicks,
-//! scrolling and its menu back to it; nothing here knows about the rest of the app, so
-//! `examples/taskbar_preview.rs` can show it with sample data.
+//! The taskbar strip itself: a layered child window of each of Explorer's taskbars
+//! (`Shell_TrayWnd`, and `Shell_SecondaryTrayWnd` on other monitors), left of the notification
+//! area, drawn here pixel by pixel (GDI only draws the text) and handed to Windows with
+//! `UpdateLayeredWindow`. It shows what a [`Source`] reads and hands clicks, scrolling and its menu
+//! back to it; nothing here knows about the rest of the app, so `examples/taskbar_preview.rs` can
+//! show it with sample data.
 //!
 //! A child window of another process shares its input queue with that process's thread, so the
-//! strip runs on a thread of its own, and a `Source` must never wait for anything there.
+//! strips run on a thread of its own, and a `Source` must never wait for anything there. Where
+//! the clock sits on a secondary taskbar (drawn by XAML, without a window of its own) is asked of
+//! UI Automation on yet another thread, as those calls wait for Explorer.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCSTR, PCWSTR, PWSTR};
@@ -21,8 +24,10 @@ use windows::Win32::Graphics::Gdi::{
     DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HBITMAP, HDC, HFONT,
     HGDIOBJ, OUT_TT_PRECIS, TRANSPARENT,
 };
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, SetWindowTheme, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_SUBCLASS,
     TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
@@ -37,8 +42,10 @@ pub const BARS: usize = 5;
 
 /// How often the meters are read while the strip is up (it only redraws when they change).
 const FRAME_EVERY: Duration = Duration::from_millis(33);
-/// How often it checks its place on the taskbar, the theme, the device and the tooltips.
+/// How often it checks its place on the taskbars, the theme, the device and the tooltips.
 const CHECK_EVERY: Duration = Duration::from_millis(1000);
+/// How often UI Automation is asked where the secondary taskbars' clocks are.
+const TRAY_EVERY: Duration = Duration::from_millis(2000);
 /// Peak marks hold this long before they start falling, like the flyout's.
 const PEAK_HOLD: Duration = Duration::from_millis(900);
 const TIMER_FRAME: usize = 1;
@@ -100,19 +107,22 @@ pub enum MenuChoice {
 
 /// Wanted on: set by `start`, cleared by `stop`.
 static WANTED: AtomicBool = AtomicBool::new(false);
-/// The strip's thread is running (or starting).
+/// The strips' thread is running (or starting).
 static SPAWNED: AtomicBool = AtomicBool::new(false);
 /// Its thread id once its message queue exists, else 0.
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
+/// Left edge of each secondary taskbar's notification area (its clock), by taskbar window, from
+/// UI Automation. Only try-locked on the strips' thread.
+static TRAY_EDGES: Mutex<Vec<(isize, i32)>> = Mutex::new(Vec::new());
 
 thread_local! {
-    /// Everything the strip's thread knows; only touched on that thread, and only try-borrowed
+    /// Everything the strips' thread knows; only touched on that thread, and only try-borrowed
     /// in window procedures, as Windows calls them again from inside the calls they make.
     static WIDGET: RefCell<Option<Widget>> = const { RefCell::new(None) };
 }
 
-/// Puts the strip on the taskbar, on a thread of its own, with a source `make` creates there.
-/// It follows Explorer restarts by itself. Any thread.
+/// Puts the strips on the taskbars, on a thread of their own, with a source `make` creates there.
+/// They follow Explorer restarts and monitors coming and going by themselves. Any thread.
 pub fn start(make: Arc<dyn Fn() -> Box<dyn Source> + Send + Sync>) {
     WANTED.store(true, Ordering::SeqCst);
     if SPAWNED.swap(true, Ordering::SeqCst) {
@@ -126,7 +136,7 @@ pub fn start(make: Arc<dyn Fn() -> Box<dyn Source> + Send + Sync>) {
             THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
         }
         if WANTED.load(Ordering::SeqCst) {
-            run_strip(make());
+            run_strips(make());
         }
         THREAD_ID.store(0, Ordering::SeqCst);
         SPAWNED.store(false, Ordering::SeqCst);
@@ -141,7 +151,7 @@ pub fn start(make: Arc<dyn Fn() -> Box<dyn Source> + Send + Sync>) {
     }
 }
 
-/// Takes the strip off the taskbar. Any thread.
+/// Takes the strips off the taskbars. Any thread.
 pub fn stop() {
     WANTED.store(false, Ordering::SeqCst);
     let id = THREAD_ID.load(Ordering::SeqCst);
@@ -152,7 +162,7 @@ pub fn stop() {
     }
 }
 
-/// Runs the strip on this thread until `stop`, instead of on one of its own (for the preview).
+/// Runs the strips on this thread until `stop`, instead of on one of their own (for the preview).
 #[allow(dead_code)]
 pub fn run(source: Box<dyn Source>) {
     unsafe {
@@ -161,13 +171,14 @@ pub fn run(source: Box<dyn Source>) {
         THREAD_ID.store(GetCurrentThreadId(), Ordering::SeqCst);
     }
     WANTED.store(true, Ordering::SeqCst);
-    run_strip(source);
+    run_strips(source);
     THREAD_ID.store(0, Ordering::SeqCst);
 }
 
-/// The strip's thread: a hidden window for timers and Explorer's "TaskbarCreated" broadcast, and
-/// the strip itself whenever there's a taskbar to put it on, until `stop`.
-fn run_strip(source: Box<dyn Source>) {
+/// The strips' thread: a hidden window for timers and Explorer's "TaskbarCreated" broadcast, and
+/// a strip on every taskbar there's room on, until `stop`.
+fn run_strips(source: Box<dyn Source>) {
+    let finder = std::thread::Builder::new().name("Taskbar clocks".into()).spawn(find_tray_edges);
     unsafe {
         let controls = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
         let _ = InitCommonControlsEx(&controls);
@@ -220,10 +231,76 @@ fn run_strip(source: Box<dyn Source>) {
 
         let widget = WIDGET.with(|w| w.borrow_mut().take());
         if let Some(mut widget) = widget {
-            widget.detach();
+            widget.detach_all();
         }
         let _ = DestroyWindow(host);
     }
+    // It notices WANTED going off within one round.
+    if let Ok(finder) = finder {
+        let _ = finder.join();
+    }
+}
+
+/// While the strips are wanted: where each secondary taskbar's notification area starts, which
+/// on Windows 11 is only known to UI Automation (it's the clock, unless tray icons show there).
+fn find_tray_edges() {
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let automation: Option<IUIAutomation> = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+        if let Some(automation) = automation {
+            let mut last = Instant::now() - TRAY_EVERY;
+            while WANTED.load(Ordering::SeqCst) {
+                if last.elapsed() >= TRAY_EVERY {
+                    last = Instant::now();
+                    let edges: Vec<(isize, i32)> = secondary_taskbars()
+                        .into_iter()
+                        .filter_map(|bar| tray_edge(&automation, bar).map(|edge| (bar.0 as isize, edge)))
+                        .collect();
+                    if let Ok(mut shared) = TRAY_EDGES.lock() {
+                        *shared = edges;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if com {
+            CoUninitialize();
+        }
+    }
+}
+
+/// The left edge of the tray buttons (the clock and any icons) UI Automation finds in a taskbar.
+fn tray_edge(automation: &IUIAutomation, taskbar: HWND) -> Option<i32> {
+    unsafe {
+        let root = automation.ElementFromHandle(taskbar).ok()?;
+        let all = root.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
+        let mut edge: Option<i32> = None;
+        for i in 0..all.Length().ok()? {
+            let Ok(element) = all.GetElement(i) else { continue };
+            let id = element.CurrentAutomationId().map(|id| id.to_string()).unwrap_or_default();
+            if id == "SystemTrayIcon" || id == "NotifyItemIcon" {
+                if let Ok(rect) = element.CurrentBoundingRectangle() {
+                    if rect.right > rect.left {
+                        edge = Some(edge.map_or(rect.left, |e| e.min(rect.left)));
+                    }
+                }
+            }
+        }
+        edge
+    }
+}
+
+fn secondary_taskbars() -> Vec<HWND> {
+    let mut bars = Vec::new();
+    let mut after: Option<HWND> = None;
+    while let Ok(bar) = unsafe { FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) } {
+        if bar.is_invalid() {
+            break;
+        }
+        bars.push(bar);
+        after = Some(bar);
+    }
+    bars
 }
 
 /// Runs `f` on the widget unless a call further up the stack is already using it.
@@ -255,7 +332,7 @@ fn taskbar_light() -> bool {
         .is_ok_and(|v| v != 0)
 }
 
-/// What's drawn; the strip is only redrawn when this changes.
+/// What's drawn; a strip is only redrawn when this changes.
 #[derive(Clone, PartialEq, Default)]
 struct Frame {
     levels: [u8; BARS],
@@ -326,7 +403,7 @@ fn bar_gap(scale: f32) -> i32 {
     Layout::px(scale, 3.0).max(2)
 }
 
-/// The strip on a taskbar.
+/// The strip on one taskbar.
 struct Strip {
     hwnd: HWND,
     taskbar: HWND,
@@ -338,6 +415,25 @@ struct Strip {
     painter: Painter,
     /// The tooltips' texts, to only send changes.
     tips: [String; 2],
+    drawn: Option<Frame>,
+}
+
+impl Strip {
+    fn destroy(self) {
+        unsafe {
+            if !self.tip.is_invalid() {
+                let _ = DestroyWindow(self.tip);
+            }
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+
+    /// Its top centre on screen, where a flyout opens above.
+    fn anchor(&self) -> Option<(f64, f64)> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut rect) }.ok()?;
+        Some(((rect.left + rect.right) as f64 / 2.0, rect.top as f64))
+    }
 }
 
 struct Widget {
@@ -345,18 +441,19 @@ struct Widget {
     host: HWND,
     instance: HINSTANCE,
     taskbar_created: u32,
-    strip: Option<Strip>,
+    strips: Vec<Strip>,
     device: Device,
     light: bool,
     levels: [f32; BARS],
     off: [bool; BARS],
     holds: [(f32, Instant); BARS],
-    hover: Option<Part>,
-    pressed: Option<Part>,
-    tracking: bool,
+    /// The strip the mouse is over, and the part.
+    hover: Option<(HWND, Part)>,
+    pressed: Option<(HWND, Part)>,
+    /// The strip whose mouse leaving is being tracked.
+    tracking: Option<HWND>,
     /// Scroll wheel movement not yet turned into a step.
     wheel: i32,
-    drawn: Option<Frame>,
     /// Logged once, not every second.
     warned: bool,
 }
@@ -368,7 +465,7 @@ impl Widget {
             host,
             instance,
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-            strip: None,
+            strips: Vec::new(),
             device: Device::default(),
             light: taskbar_light(),
             levels: [0.0; BARS],
@@ -376,15 +473,14 @@ impl Widget {
             holds: [(0.0, Instant::now()); BARS],
             hover: None,
             pressed: None,
-            tracking: false,
+            tracking: None,
             wheel: 0,
-            drawn: None,
             warned: false,
         }
     }
 
-    /// Once a second: the device, the theme and the strip's place, which moves with the
-    /// notification area, the taskbar's size and scaling, and Explorer restarts.
+    /// Once a second: the device, the theme and each strip's place, which moves with the
+    /// notification area, the taskbar's size and scaling, monitors and Explorer restarts.
     fn check(&mut self) {
         if !WANTED.load(Ordering::SeqCst) {
             unsafe { PostQuitMessage(0) };
@@ -395,62 +491,89 @@ impl Widget {
             self.device = device;
         }
 
-        let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.unwrap_or_default();
-        let alive = self.strip.as_ref().is_some_and(|s| unsafe { IsWindow(Some(s.hwnd)).as_bool() } && s.taskbar == taskbar);
-        if !alive {
-            self.detach();
+        // Every taskbar, and where its notification area starts. The finder only holds the lock
+        // to swap in its results, so waiting for it is instant.
+        let mut bars: Vec<(HWND, Tray)> = Vec::new();
+        if let Ok(primary) = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) } {
+            if !primary.is_invalid() {
+                bars.push((primary, Tray::Window));
+            }
         }
-        if taskbar.is_invalid() {
-            return;
+        let edges = TRAY_EDGES.lock().map(|e| e.clone()).unwrap_or_default();
+        for bar in secondary_taskbars() {
+            let edge = edges.iter().find(|(h, _)| *h == bar.0 as isize).map(|(_, e)| *e);
+            bars.push((bar, edge.map_or(Tray::Unknown, Tray::At)));
         }
+
+        // Strips whose taskbar is gone (Explorer restarted, a monitor was unplugged).
+        let (keep, gone): (Vec<Strip>, Vec<Strip>) = std::mem::take(&mut self.strips).into_iter().partition(|s| unsafe {
+            IsWindow(Some(s.hwnd)).as_bool() && IsWindow(Some(s.taskbar)).as_bool() && bars.iter().any(|(b, _)| *b == s.taskbar)
+        });
+        self.strips = keep;
+        gone.into_iter().for_each(Strip::destroy);
+
         let measure = |dpi: u32, label: &str| Painter::new(dpi).measure(label);
-        let Some(slot) = find_slot(taskbar, self.strip.as_ref().map(|s| s.hwnd), &self.device.label, measure) else {
-            self.detach();
-            return;
-        };
-        if self.strip.is_none() {
-            match self.attach(taskbar, &slot) {
-                Ok(()) => self.warned = false,
-                Err(e) => {
-                    if !self.warned {
+        let own: Vec<HWND> = self.strips.iter().map(|s| s.hwnd).collect();
+        for (taskbar, tray) in bars {
+            let existing = self.strips.iter().position(|s| s.taskbar == taskbar);
+            let slot = match tray {
+                Tray::Window => find_slot(taskbar, &own, None, &self.device.label, measure),
+                Tray::At(left) => find_slot(taskbar, &own, Some(left), &self.device.label, measure),
+                // A secondary taskbar whose clock UI Automation hasn't found (yet).
+                Tray::Unknown => None,
+            };
+            let Some(slot) = slot else {
+                if let Some(i) = existing {
+                    self.strips.remove(i).destroy();
+                }
+                continue;
+            };
+            let Some(i) = existing else {
+                match self.attach(taskbar, &slot) {
+                    Ok(strip) => {
+                        self.warned = false;
+                        self.strips.push(strip);
+                    }
+                    Err(e) if !self.warned => {
                         self.warned = true;
                         eprintln!("taskbar widget: {e}");
                     }
-                    return;
+                    Err(_) => {}
                 }
+                continue;
+            };
+            let strip = &mut self.strips[i];
+            if strip.dpi != slot.dpi {
+                strip.dpi = slot.dpi;
+                strip.painter = Painter::new(slot.dpi);
             }
-        }
-        let Some(strip) = self.strip.as_mut() else { return };
-        if strip.dpi != slot.dpi {
-            strip.dpi = slot.dpi;
-            strip.painter = Painter::new(slot.dpi);
-        }
-        if strip.layout != slot.layout || strip.at != slot.at {
-            strip.layout = slot.layout;
-            strip.at = slot.at;
-            unsafe {
-                let _ = SetWindowPos(
-                    strip.hwnd,
-                    Some(HWND_TOP),
-                    slot.at.0,
-                    slot.at.1,
-                    slot.layout.width,
-                    slot.layout.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-            strip.tips = Default::default();
-        } else if unsafe { GetWindow(strip.hwnd, GW_HWNDPREV) }.is_ok_and(|w| !w.is_invalid()) {
-            // Explorer put one of its own windows over it (the Windows 11 taskbar's content).
-            unsafe {
-                let _ = SetWindowPos(strip.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if strip.layout != slot.layout || strip.at != slot.at {
+                strip.layout = slot.layout;
+                strip.at = slot.at;
+                unsafe {
+                    let _ = SetWindowPos(
+                        strip.hwnd,
+                        Some(HWND_TOP),
+                        slot.at.0,
+                        slot.at.1,
+                        slot.layout.width,
+                        slot.layout.height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                strip.tips = Default::default();
+            } else if unsafe { GetWindow(strip.hwnd, GW_HWNDPREV) }.is_ok_and(|w| !w.is_invalid()) {
+                // Explorer put one of its own windows over it (the Windows 11 taskbar's content).
+                unsafe {
+                    let _ = SetWindowPos(strip.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
         }
         self.update_tips();
         self.frame();
     }
 
-    fn attach(&mut self, taskbar: HWND, slot: &Slot) -> windows::core::Result<()> {
+    fn attach(&mut self, taskbar: HWND, slot: &Slot) -> windows::core::Result<Strip> {
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE,
@@ -493,7 +616,7 @@ impl Widget {
                     SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&info as *const _ as isize)));
                 }
             }
-            self.strip = Some(Strip {
+            let mut strip = Strip {
                 hwnd,
                 taskbar,
                 tip,
@@ -502,39 +625,59 @@ impl Widget {
                 at: slot.at,
                 painter: Painter::new(slot.dpi),
                 tips: Default::default(),
-            });
-            self.drawn = None;
-            self.frame();
+                drawn: None,
+            };
+            // Drawn before it appears, so it never shows empty.
+            let frame = self.frame_for(&strip);
+            strip.painter.paint(hwnd, &frame);
+            strip.drawn = Some(frame);
             let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            Ok(strip)
         }
-        Ok(())
     }
 
-    fn detach(&mut self) {
-        if let Some(strip) = self.strip.take() {
-            unsafe {
-                if !strip.tip.is_invalid() {
-                    let _ = DestroyWindow(strip.tip);
-                }
-                let _ = DestroyWindow(strip.hwnd);
-            }
-        }
+    fn detach_all(&mut self) {
+        std::mem::take(&mut self.strips).into_iter().for_each(Strip::destroy);
         self.hover = None;
         self.pressed = None;
-        self.tracking = false;
-        self.drawn = None;
+        self.tracking = None;
     }
 
-    /// Reads the meters and redraws if anything visible changed.
+    fn strip(&self, hwnd: HWND) -> Option<&Strip> {
+        self.strips.iter().find(|s| s.hwnd == hwnd)
+    }
+
+    fn part_at(&self, hwnd: HWND, x: i32) -> Option<Part> {
+        self.strip(hwnd).and_then(|s| s.layout.part_at(x))
+    }
+
+    /// What a strip shows right now.
+    fn frame_for(&self, strip: &Strip) -> Frame {
+        let peaks = self.holds.map(|(hold, _)| hold);
+        let mine = |state: Option<(HWND, Part)>| state.filter(|(h, _)| *h == strip.hwnd).map(|(_, p)| p);
+        Frame {
+            levels: self.levels.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+            peaks: peaks.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+            off: self.off,
+            hover: mine(self.hover),
+            pressed: mine(self.pressed),
+            light: self.light,
+            device: self.device.clone(),
+            layout: strip.layout,
+        }
+    }
+
+    /// Reads the meters and redraws the strips where anything visible changed.
     fn frame(&mut self) {
-        let Some(layout) = self.strip.as_ref().map(|s| s.layout) else { return };
+        if self.strips.is_empty() {
+            return;
+        }
         if let Some((levels, off)) = self.source.sample() {
             self.levels = levels;
             self.off = off;
         }
         let now = Instant::now();
-        let mut peaks = [0f32; BARS];
-        for (i, peak) in peaks.iter_mut().enumerate() {
+        for i in 0..BARS {
             let level = if self.off[i] { 0.0 } else { self.levels[i].clamp(0.0, 1.0) };
             let (hold, at) = &mut self.holds[i];
             if level >= *hold {
@@ -543,58 +686,40 @@ impl Widget {
             } else if now - *at > PEAK_HOLD {
                 *hold = (*hold - 0.017).max(level);
             }
-            *peak = *hold;
         }
-        let frame = Frame {
-            levels: self.levels.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
-            peaks: peaks.map(|v| (v * 255.0).round() as u8),
-            off: self.off,
-            hover: self.hover,
-            pressed: self.pressed,
-            light: self.light,
-            device: self.device.clone(),
-            layout,
-        };
-        if self.drawn.as_ref() == Some(&frame) {
-            return;
+        let frames: Vec<Frame> = self.strips.iter().map(|s| self.frame_for(s)).collect();
+        for (strip, frame) in self.strips.iter_mut().zip(frames) {
+            if strip.drawn.as_ref() != Some(&frame) {
+                strip.painter.paint(strip.hwnd, &frame);
+                strip.drawn = Some(frame);
+            }
         }
-        if let Some(strip) = self.strip.as_mut() {
-            strip.painter.paint(strip.hwnd, &frame);
-        }
-        self.drawn = Some(frame);
     }
 
     fn update_tips(&mut self) {
-        let Some(tips) = self.source.tips() else { return };
-        let Some(strip) = self.strip.as_mut() else { return };
-        if strip.tip.is_invalid() {
+        if self.strips.is_empty() {
             return;
         }
-        for (i, (part, text)) in [Part::Device, Part::Meters].into_iter().zip(tips).enumerate() {
-            if strip.tips[i] == text {
-                continue;
+        let Some(tips) = self.source.tips() else { return };
+        for strip in self.strips.iter_mut().filter(|s| !s.tip.is_invalid()) {
+            for (i, (part, text)) in [Part::Device, Part::Meters].into_iter().zip(&tips).enumerate() {
+                if &strip.tips[i] == text {
+                    continue;
+                }
+                let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                let mut info = tool_info(strip.hwnd, part, strip.layout.part_rect(part));
+                info.lpszText = PWSTR(wide.as_mut_ptr());
+                unsafe {
+                    SendMessageW(strip.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&info as *const _ as isize)));
+                    SendMessageW(strip.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&info as *const _ as isize)));
+                }
+                strip.tips[i] = text.clone();
             }
-            let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-            let mut info = tool_info(strip.hwnd, part, strip.layout.part_rect(part));
-            info.lpszText = PWSTR(wide.as_mut_ptr());
-            unsafe {
-                SendMessageW(strip.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&info as *const _ as isize)));
-                SendMessageW(strip.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&info as *const _ as isize)));
-            }
-            strip.tips[i] = text;
         }
-    }
-
-    /// The strip's top centre on screen, where a flyout opens above.
-    fn anchor(&self) -> Option<(f64, f64)> {
-        let strip = self.strip.as_ref()?;
-        let mut rect = RECT::default();
-        unsafe { GetWindowRect(strip.hwnd, &mut rect) }.ok()?;
-        Some(((rect.left + rect.right) as f64 / 2.0, rect.top as f64))
     }
 }
 
-/// A tooltip region of the strip.
+/// A tooltip region of a strip.
 fn tool_info(hwnd: HWND, part: Part, rect: RECT) -> TTTOOLINFOW {
     TTTOOLINFOW {
         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
@@ -606,6 +731,17 @@ fn tool_info(hwnd: HWND, part: Part, rect: RECT) -> TTTOOLINFOW {
     }
 }
 
+/// Where a taskbar's notification area starts.
+#[derive(Clone, Copy)]
+enum Tray {
+    /// The primary taskbar's TrayNotifyWnd says.
+    Window,
+    /// At this x on screen, from UI Automation.
+    At(i32),
+    /// Not found (yet).
+    Unknown,
+}
+
 /// Where the strip goes on a taskbar.
 struct Slot {
     dpi: u32,
@@ -614,10 +750,11 @@ struct Slot {
     at: (i32, i32),
 }
 
-/// Left of the notification area and of any other app's strip next to it (BatteryHub's, for
-/// one), with only the icon when the name doesn't fit before the taskbar's buttons. None on a
-/// vertical taskbar, or when even the icon doesn't fit.
-fn find_slot(taskbar: HWND, own: Option<HWND>, label: &str, measure: impl Fn(u32, &str) -> i32) -> Option<Slot> {
+/// Left of the notification area (`tray_left` on screen, else the primary taskbar's
+/// TrayNotifyWnd) and of any other app's strip next to it (BatteryHub's, for one), with only the
+/// icon when the name doesn't fit before the taskbar's buttons. None on a vertical taskbar, or
+/// when even the icon doesn't fit.
+fn find_slot(taskbar: HWND, own: &[HWND], tray_left: Option<i32>, label: &str, measure: impl Fn(u32, &str) -> i32) -> Option<Slot> {
     unsafe {
         let mut bar = RECT::default();
         GetWindowRect(taskbar, &mut bar).ok()?;
@@ -636,7 +773,13 @@ fn find_slot(taskbar: HWND, own: Option<HWND>, label: &str, measure: impl Fn(u32
             let mut rect = RECT::default();
             (IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok()).then_some(rect)
         };
-        let mut right = rect_of(w!("TrayNotifyWnd")).map_or(bar.right - Layout::px(scale, 160.0), |r| r.left);
+        let mut right = match tray_left {
+            Some(left) => left,
+            None => rect_of(w!("TrayNotifyWnd")).map_or(bar.right - Layout::px(scale, 160.0), |r| r.left),
+        };
+        if right <= bar.left || right > bar.right {
+            return None;
+        }
 
         // Other apps' windows on the taskbar: step left past each one at our right edge.
         let mut explorer = 0u32;
@@ -647,7 +790,7 @@ fn find_slot(taskbar: HWND, own: Option<HWND>, label: &str, measure: impl Fn(u32
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let mut rect = RECT::default();
-            if Some(hwnd) != own && pid != explorer && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok() {
+            if !own.contains(&hwnd) && pid != explorer && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok() {
                 others.push(rect);
             }
             child = GetWindow(hwnd, GW_HWNDNEXT).ok();
@@ -656,8 +799,9 @@ fn find_slot(taskbar: HWND, own: Option<HWND>, label: &str, measure: impl Fn(u32
             right = r.left;
         }
         right -= gap;
-        // The taskbar's own buttons (the task list), which a left-aligned taskbar fills from the left.
-        let buttons = rect_of(w!("ReBarWindow32")).map_or(bar.left, |r| r.right) + gap;
+        // The taskbar's own buttons (the task list: ReBarWindow32 on the primary taskbar, WorkerW
+        // on the others), which a left-aligned taskbar fills from the left.
+        let buttons = [w!("ReBarWindow32"), w!("WorkerW")].into_iter().filter_map(rect_of).map(|r| r.right).max().unwrap_or(bar.left) + gap;
 
         let name = measure(dpi, label).min(Layout::px(scale, 140.0));
         let mut layout = Layout::new(scale, height, name);
@@ -673,7 +817,7 @@ fn find_slot(taskbar: HWND, own: Option<HWND>, label: &str, measure: impl Fn(u32
     }
 }
 
-/// Draws the strip: shapes straight into premultiplied pixels, text with GDI into a mask that
+/// Draws a strip: shapes straight into premultiplied pixels, text with GDI into a mask that
 /// then tints them.
 struct Painter {
     dc: HDC,
@@ -812,7 +956,7 @@ impl Drop for Painter {
     }
 }
 
-/// The strip's pixels: hover, the text mask tinted, and the meters.
+/// A strip's pixels: hover, the text mask tinted, and the meters.
 fn draw(frame: &Frame, mask: &[u8]) -> Canvas {
     let layout = &frame.layout;
     let mut canvas = Canvas::new(layout.width, layout.height);
@@ -970,8 +1114,28 @@ impl Canvas {
     }
 }
 
-/// The hidden window: timers, and Explorer starting again.
+/// Runs a window procedure's body. A panic must not cross into Windows (it would end the whole
+/// app, sound and all): it takes the widget down instead, and the app's panic hook logs it.
+fn guarded(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, body: fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) -> LRESULT {
+    match std::panic::catch_unwind(|| body(hwnd, msg, wparam, lparam)) {
+        Ok(result) => result,
+        Err(_) => {
+            stop();
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
 extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded(hwnd, msg, wparam, lparam, host_messages)
+}
+
+extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    guarded(hwnd, msg, wparam, lparam, strip_messages)
+}
+
+/// The hidden window: timers, and Explorer starting again.
+fn host_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_TIMER {
         match wparam.0 {
             TIMER_FRAME => with_widget(|w| w.frame()),
@@ -982,9 +1146,9 @@ extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     }
     let taskbar_created = WIDGET.with(|w| w.try_borrow().ok().and_then(|w| w.as_ref().map(|w| w.taskbar_created)));
     if msg != 0 && taskbar_created == Some(msg) {
-        // The old taskbar took the strip with it; put it on the new one.
+        // The old taskbars took the strips with them; put them on the new ones.
         with_widget(|w| {
-            w.detach();
+            w.detach_all();
             w.check();
         });
         return LRESULT(0);
@@ -992,27 +1156,27 @@ extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// The strip on the taskbar: hover, clicks, the scroll wheel and the menu.
-extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// A strip on a taskbar: hover, clicks, the scroll wheel and the menu.
+fn strip_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let x = (lparam.0 & 0xffff) as i16 as i32;
     match msg {
         // Clicks mustn't take focus from what the user is doing.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             with_widget(|w| {
-                if !w.tracking {
+                if w.tracking != Some(hwnd) {
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
                         hwndTrack: hwnd,
                         dwHoverTime: 0,
                     };
-                    w.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+                    w.tracking = unsafe { TrackMouseEvent(&mut track) }.is_ok().then_some(hwnd);
                 }
-                let part = w.strip.as_ref().and_then(|s| s.layout.part_at(x));
-                if part != w.hover {
-                    w.hover = part;
-                    if w.pressed != part {
+                let hover = w.part_at(hwnd, x).map(|p| (hwnd, p));
+                if hover != w.hover {
+                    w.hover = hover;
+                    if w.pressed != hover {
                         w.pressed = None;
                     }
                     w.frame();
@@ -1022,34 +1186,38 @@ extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_MOUSELEAVE => {
             with_widget(|w| {
-                w.tracking = false;
-                w.hover = None;
-                w.pressed = None;
-                w.frame();
+                if w.tracking == Some(hwnd) {
+                    w.tracking = None;
+                }
+                if w.hover.is_some_and(|(h, _)| h == hwnd) {
+                    w.hover = None;
+                    w.pressed = None;
+                    w.frame();
+                }
             });
             return LRESULT(0);
         }
         WM_LBUTTONDOWN => {
             with_widget(|w| {
-                w.pressed = w.strip.as_ref().and_then(|s| s.layout.part_at(x));
+                w.pressed = w.part_at(hwnd, x).map(|p| (hwnd, p));
                 w.frame();
             });
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
             with_widget(|w| {
-                let part = w.strip.as_ref().and_then(|s| s.layout.part_at(x));
-                let clicked = part.filter(|p| w.pressed == Some(*p));
+                let part = w.part_at(hwnd, x);
+                let clicked = part.filter(|p| w.pressed == Some((hwnd, *p)));
                 w.pressed = None;
                 w.frame();
-                if let (Some(part), Some(at)) = (clicked, w.anchor()) {
+                if let (Some(part), Some(at)) = (clicked, w.strip(hwnd).and_then(Strip::anchor)) {
                     w.source.act(Action::Click { part, at });
                 }
             });
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
-            show_menu();
+            show_menu(hwnd);
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
@@ -1063,19 +1231,23 @@ extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 w.wheel += delta;
                 let steps = w.wheel / WHEEL_DELTA as i32;
                 w.wheel -= steps * WHEEL_DELTA as i32;
-                let part = w.strip.as_ref().and_then(|s| s.layout.part_at(point.x));
-                if let (Some(part), true) = (part, steps != 0) {
+                if let (Some(part), true) = (w.part_at(hwnd, point.x), steps != 0) {
                     w.source.act(Action::Scroll { part, steps });
                 }
             });
             return LRESULT(0);
         }
         WM_NCDESTROY => {
-            // Explorer went away and took the strip with it.
+            // Explorer went away (or a monitor did) and took the strip with it.
             with_widget(|w| {
-                if w.strip.as_ref().is_some_and(|s| s.hwnd == hwnd) {
-                    w.strip = None;
-                    w.drawn = None;
+                if let Some(i) = w.strips.iter().position(|s| s.hwnd == hwnd) {
+                    // Already destroyed: only forget it, and its tooltip.
+                    let strip = w.strips.remove(i);
+                    unsafe {
+                        if !strip.tip.is_invalid() {
+                            let _ = DestroyWindow(strip.tip);
+                        }
+                    }
                 }
             });
         }
@@ -1086,14 +1258,14 @@ extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
 
 /// The right-click menu, at the cursor. The widget isn't borrowed while it's open: the menu runs
 /// its own message loop, which keeps the timers going.
-fn show_menu() {
+fn show_menu(strip: HWND) {
     const CHOICES: [(MenuChoice, PCWSTR); 4] = [
         (MenuChoice::QuickControls, w!("Quick controls")),
         (MenuChoice::ChooseOutput, w!("Choose the output")),
         (MenuChoice::OpenApp, w!("Open Smowaudio")),
         (MenuChoice::Hide, w!("Hide from the taskbar")),
     ];
-    let Some((host, anchor)) = with_widget(|w| (w.host, w.anchor())) else { return };
+    let Some((host, anchor)) = with_widget(|w| (w.host, w.strip(strip).and_then(Strip::anchor))) else { return };
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (i, (choice, text)) in CHOICES.iter().enumerate() {

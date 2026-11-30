@@ -1,6 +1,6 @@
 [package]
 name = "smowaudio"
-version = "0.10.4"
+version = "0.11.0"
 edition = "2021"
 description = "Lightweight audio mixer with virtual mic processing"
 
@@ -63,7 +63,9 @@ features = [
   "Win32_Security",
   "Win32_System_Pipes",
   "Win32_System_IO",
-  # The taskbar widget: its tooltip, mouse tracking and uxtheme's dark menus.
+  # The taskbar widget: its tooltip, mouse tracking, uxtheme's dark menus, and UI Automation to
+  # find the clock on secondary taskbars.
+  "Win32_UI_Accessibility",
   "Win32_UI_Controls",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_LibraryLoader",
