@@ -1,11 +1,10 @@
 // Tray flyout: quick channel volumes, the output device and mic controls. A native (Slint) version
 // of the old WebView flyout, with the same sizes and colours as ui/style.css.
 
-import { Theme, Px, Icon, Tape, Btn, HMeter, HFader, SpeakerIcon, HeadphonesIcon, Glyph, Glyphs, MicIcon, WidgetPart, PartGrid } from "common.slint";
+import { Theme, Px, Icon, Tape, Btn, HMeter, HFader, SpeakerIcon, HeadphonesIcon, Glyph, Glyphs, MicIcon } from "common.slint";
 
 // ---------- data ----------
 export struct Row {
-    id: int, // 0..3 the channels, 4 Master
     name: string,
     volume: float, // 0..1.5
     muted: bool,
@@ -21,7 +20,7 @@ export struct Device {
 }
 
 /// An output device in a list: a dot on the selected one.
-component DeviceItem inherits Rectangle {
+export component DeviceItem inherits Rectangle {
     in property <Device> d;
     callback chosen;
     height: 27px;
@@ -59,7 +58,7 @@ component DeviceItem inherits Rectangle {
 
 /// One channel (or Master, or the output device's own volume): label, fader over its meter,
 /// percentage, mute.
-component ChannelRow inherits Rectangle {
+export component ChannelRow inherits Rectangle {
     in property <Row> data;
     in property <int> index;
     in property <bool> divider;
@@ -156,11 +155,6 @@ export component FlyoutWindow inherits Window {
     in property <bool> device-muted;
     in property <string> device-name;
     in-out property <bool> outputs-open;
-    // Opened from the taskbar widget: only what the widget shows (its rows, the mic if it's shown),
-    // the outputs listed right away, and which parts the widget shows.
-    in property <bool> widget-mode;
-    in property <bool> mic-shown: true;
-    in property <[WidgetPart]> widget-parts;
     // Flipped to repaint the whole window (see the layer below).
     in property <bool> repaint;
     // The window's height in logical pixels, for placing it before it appears.
@@ -174,7 +168,6 @@ export component FlyoutWindow inherits Window {
     callback toggle-mic-mute;
     callback toggle-mic-listen;
     callback open-main(string);
-    callback toggle-widget-part(string, bool);
     callback dismiss;
 
     title: "Smowaudio";
@@ -215,7 +208,7 @@ export component FlyoutWindow inherits Window {
         spacing: 10px;
 
         // Header: mark, name, status pill.
-        if !root.widget-mode: HorizontalLayout {
+        HorizontalLayout {
             spacing: 8px;
             height: 20px;
             Rectangle {
@@ -315,16 +308,14 @@ export component FlyoutWindow inherits Window {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if !root.widget-mode: Glyph {
+                    Glyph {
                         width: 12px;
                         glyph: root.outputs-open ? Glyphs.chevron-up : Glyphs.chevron-down;
                         font-size: 12px;
                         tint: Theme.muted;
                     }
                 }
-                // From the widget, the list is always open below.
                 out-ta := TouchArea {
-                    enabled: !root.widget-mode;
                     mouse-cursor: pointer;
                     clicked => { root.outputs-open = !root.outputs-open; }
                 }
@@ -337,24 +328,8 @@ export component FlyoutWindow inherits Window {
             }
         }
 
-        // From the widget: every output, one click away.
-        if root.widget-mode: Rectangle {
-            background: Theme.panel;
-            border-width: Px.hair();
-            border-color: Theme.line;
-            border-radius: 7px;
-            VerticalLayout {
-                padding: 3px;
-                spacing: 1px;
-                for d in root.devices: DeviceItem {
-                    d: d;
-                    chosen => { root.choose-output(d.id); }
-                }
-            }
-        }
-
         // Channels and Master.
-        if root.rows.length > 0 || root.device-shown: Rectangle {
+        Rectangle {
             background: Theme.panel;
             border-width: Px.hair();
             border-color: Theme.line;
@@ -363,17 +338,17 @@ export component FlyoutWindow inherits Window {
                 padding: 1px;
                 for row[i] in root.rows: ChannelRow {
                     data: row;
-                    index: row.id;
+                    index: i;
                     divider: i > 0;
-                    strong-divider: row.id == 4;
-                    volume(v) => { root.set-volume(row.id, v); }
-                    mute => { root.toggle-mute(row.id); }
+                    strong-divider: i == 4;
+                    volume(v) => { root.set-volume(i, v); }
+                    mute => { root.toggle-mute(i); }
                 }
                 // The device's own volume, after Master: what the speaker itself plays at.
                 if root.device-shown: ChannelRow {
-                    data: { id: 5, name: "Device", volume: root.device-volume, muted: root.device-muted, level: 0, peak: 0 };
+                    data: { name: "Device", volume: root.device-volume, muted: root.device-muted, level: 0, peak: 0 };
                     index: 5;
-                    divider: root.rows.length > 0;
+                    divider: true;
                     top: 1;
                     has-meter: false;
                     c: Theme.focus;
@@ -385,7 +360,7 @@ export component FlyoutWindow inherits Window {
         }
 
         // Mic: state and level, then Mute and Listen.
-        if root.mic-shown: Rectangle {
+        Rectangle {
             background: Theme.panel;
             border-width: Px.hair();
             border-color: root.mic-failed ? Theme.warn.mix(Theme.line, 0.45) : Theme.line;
@@ -463,23 +438,8 @@ export component FlyoutWindow inherits Window {
             }
         }
 
-        // From the widget: which parts it shows.
-        if root.widget-mode: VerticalLayout {
-            spacing: 6px;
-            Text {
-                text: "Show in the widget";
-                color: Theme.muted;
-                font-size: 11px;
-            }
-            PartGrid {
-                parts: root.widget-parts;
-                columns: 4;
-                toggled(key, on) => { root.toggle-widget-part(key, on); }
-            }
-        }
-
         // Open mixer, Settings.
-        if !root.widget-mode: HorizontalLayout {
+        HorizontalLayout {
             spacing: 8px;
             height: 32px;
             Btn {

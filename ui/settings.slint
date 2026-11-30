@@ -416,6 +416,7 @@ export component SettingsView inherits VerticalLayout {
     in property <bool> launch-at-login;
     in property <bool> taskbar-widget;
     in property <[WidgetPart]> taskbar-parts;
+    in property <string> taskbar-monitors: "Every monitor";
     in property <bool> windows-defaults;
     // Shortcuts.
     in property <[ShortcutGroup]> shortcut-groups;
@@ -440,6 +441,7 @@ export component SettingsView inherits VerticalLayout {
     callback clear-shortcut(string);
     callback use-here(string);
     callback volume-step-changed(float);
+    callback taskbar-monitors-picked(string);
     callback reset-shortcuts;
     callback check-updates;
     callback install-update;
@@ -611,11 +613,11 @@ export component SettingsView inherits VerticalLayout {
         }
         SettingRow {
             label: "Taskbar widget";
-            help: "The output device and live meters next to the tray icons, on every monitor. Click it for the outputs and volumes; scroll over the device to switch outputs, over the meters for the master volume. Choose what it shows below.";
+            help: "The output device and live meters next to the tray icons. Click any part for its own controls; scroll over the device to switch outputs, over a meter for its volume. Choose what it shows and where below.";
             fit: true;
             Switch { checked: root.taskbar-widget; label: "Taskbar widget"; toggled(v) => { root.preference("taskbar_widget", v); } }
         }
-        // Which parts the widget shows (the same toggles as in its flyout).
+        // Which parts the widget shows, and on which monitors.
         if root.taskbar-widget: Rectangle {
             height: parts-grid.height + 12px;
             parts-grid := PartGrid {
@@ -625,6 +627,23 @@ export component SettingsView inherits VerticalLayout {
                 columns: 7;
                 parts: root.taskbar-parts;
                 toggled(key, on) => { root.preference("taskbar_part:" + key, on); }
+            }
+        }
+        if root.taskbar-widget: Rectangle {
+            height: monitors.height + 14px;
+            HorizontalLayout {
+                x: 16px;
+                y: 0;
+                height: monitors.height;
+                spacing: 10px;
+                alignment: start;
+                Text { text: "Show on"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                monitors := Seg {
+                    options: ["Every monitor", "Main monitor", "Other monitors"];
+                    current: root.taskbar-monitors;
+                    font-size: 12px;
+                    picked(o) => { root.taskbar-monitors-picked(o); }
+                }
             }
         }
         Rectangle {

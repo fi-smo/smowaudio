@@ -174,6 +174,7 @@ export component MainWindow inherits Window {
     in property <bool> launch-at-login;
     in property <bool> taskbar-widget;
     in property <[WidgetPart]> taskbar-parts;
+    in property <string> taskbar-monitors: "Every monitor";
     in property <bool> windows-defaults;
     in property <[ShortcutGroup]> shortcut-groups;
     in property <[ShortcutRowData]> shortcut-rows;
@@ -195,6 +196,7 @@ export component MainWindow inherits Window {
     callback clear-shortcut(string);
     callback use-here(string);
     callback volume-step-changed(float);
+    callback taskbar-monitors-picked(string);
     callback reset-shortcuts;
     callback check-updates;
     callback install-update;
@@ -417,6 +419,8 @@ export component MainWindow inherits Window {
                             launch-at-login: root.launch-at-login;
                             taskbar-widget: root.taskbar-widget;
                             taskbar-parts: root.taskbar-parts;
+                            taskbar-monitors: root.taskbar-monitors;
+                            taskbar-monitors-picked(m) => { root.taskbar-monitors-picked(m); }
                             windows-defaults: root.windows-defaults;
                             shortcut-groups: root.shortcut-groups;
                             shortcut-rows: root.shortcut-rows;

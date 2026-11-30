@@ -75,6 +75,34 @@ pub struct Config {
     pub taskbar_widget: bool,
     /// What the taskbar widget shows.
     pub taskbar_parts: TaskbarParts,
+    /// Which monitors' taskbars it's on.
+    pub taskbar_monitors: TaskbarMonitors,
+}
+
+/// Which taskbars the widget goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskbarMonitors {
+    #[default]
+    All,
+    /// The main monitor's (the one with the notification area).
+    Main,
+    /// Every other monitor's.
+    Others,
+}
+
+impl TaskbarMonitors {
+    /// Every choice and its label, in the order Settings and the menu show them.
+    pub const ALL: [(TaskbarMonitors, &'static str); 3] =
+        [(Self::All, "Every monitor"), (Self::Main, "Main monitor"), (Self::Others, "Other monitors")];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|(m, _)| *m == self).map_or("Every monitor", |(_, l)| l)
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, l)| *l == label).map(|(m, _)| *m)
+    }
 }
 
 /// What the taskbar widget shows besides the device's icon: its name, and meters.
@@ -184,6 +212,7 @@ impl Default for Config {
             auto_update: true,
             taskbar_widget: true,
             taskbar_parts: TaskbarParts::default(),
+            taskbar_monitors: TaskbarMonitors::default(),
         }
     }
 }

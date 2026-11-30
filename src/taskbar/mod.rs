@@ -1,22 +1,23 @@
 //! The taskbar widget: the playing output device and live meters for Game, Chat, Media, Aux,
-//! Master and the mic (each can be hidden), on the taskbar left of the notification area. A click
-//! opens its own flyout: the outputs, the volumes of what it shows, and which parts it shows.
-//! Scroll over the device to switch outputs, over the meters for the master volume; right-click
-//! for a menu.
+//! Master and the mic, on the taskbar left of the notification area. Every part is its own
+//! widget: a click opens that part's own flyout (`popup`), the scroll wheel changes its volume
+//! (over the device: switches outputs), and its tooltip tells what it is. Which parts it shows
+//! and on which monitors is set under Settings → General.
 //!
 //! The strip is drawn by `widget`; this feeds it the app's state. It runs on the strip's own
 //! thread, which shares its input with Explorer's taskbar, so the state is only ever try-locked
-//! and anything slow is handed to the thread that does it (the flyout to the main thread, output
+//! and anything slow is handed to the thread that does it (the flyouts to the main thread, output
 //! and volume changes to the shortcut worker, which also shows the overlay).
 
+pub mod popup;
 mod widget;
 
 use std::sync::Arc;
 
-use widget::{Action, Device, MenuChoice, Part, Shown, Source, BARS};
+use widget::{Action, Device, MenuChoice, Part, Shown, Source, Taskbars, BARS};
 
 use crate::app::AppHandle;
-use crate::config::{TaskbarParts, CHANNEL_COUNT, CHANNEL_NAMES};
+use crate::config::{TaskbarMonitors, TaskbarParts, CHANNEL_COUNT, CHANNEL_NAMES};
 use crate::dsp::chain::ChannelSettings;
 use crate::flyout::{meter_fraction, short_name};
 
@@ -32,23 +33,44 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
         start(app);
     } else {
         widget::stop();
+        let _ = slint::invoke_from_event_loop(popup::hide);
     }
 }
 
-/// Shows or hides one of the widget's parts (a `TaskbarParts` key). The widget picks it up
-/// within a frame. Call on the main thread.
-pub fn set_part(app: &AppHandle, key: &str, on: bool) {
-    app.state().update(|c| c.taskbar_parts.set(key, on));
-    crate::notify_config_changed(app, "taskbar");
-}
-
-/// What the widget shows, in its terms.
-fn shown(parts: &TaskbarParts) -> Shown {
+/// What the widget shows and where, in its terms.
+fn shown(parts: &TaskbarParts, monitors: TaskbarMonitors) -> Shown {
     let rows = parts.rows();
     let mut bars = [false; BARS];
     bars[..CHANNEL_COUNT + 1].copy_from_slice(&rows);
     bars[BARS - 1] = parts.mic;
-    Shown { name: parts.name, bars }
+    let taskbars = match monitors {
+        TaskbarMonitors::All => Taskbars::All,
+        TaskbarMonitors::Main => Taskbars::Main,
+        TaskbarMonitors::Others => Taskbars::Others,
+    };
+    Shown { name: parts.name, bars, taskbars }
+}
+
+/// The flyout a part opens.
+fn popup_kind(part: Part) -> popup::Kind {
+    match part {
+        Part::Device => popup::Kind::Device,
+        Part::Bar(i) if i < CHANNEL_COUNT => popup::Kind::Channel(i),
+        Part::Bar(i) if i == CHANNEL_COUNT => popup::Kind::Master,
+        Part::Bar(_) => popup::Kind::Mic,
+    }
+}
+
+/// The shortcut action a wheel step over a part runs: up, or down.
+fn scroll_action(part: Part, up: bool) -> String {
+    match part {
+        Part::Device => (if up { "output.previous" } else { "output.next" }).to_string(),
+        Part::Bar(i) if i < CHANNEL_COUNT + 1 => {
+            let name = if i < CHANNEL_COUNT { CHANNEL_NAMES[i].to_lowercase() } else { "master".to_string() };
+            format!("channel.{name}.{}", if up { "volume_up" } else { "volume_down" })
+        }
+        Part::Bar(_) => (if up { "mic.gain_up" } else { "mic.gain_down" }).to_string(),
+    }
 }
 
 struct AppSource {
@@ -79,7 +101,8 @@ impl Source for AppSource {
     }
 
     fn shown(&mut self) -> Option<Shown> {
-        Some(shown(&self.app.state().config.try_lock()?.taskbar_parts))
+        let config = self.app.state().config.try_lock()?;
+        Some(shown(&config.taskbar_parts, config.taskbar_monitors))
     }
 
     fn device(&mut self) -> Option<Device> {
@@ -96,49 +119,50 @@ impl Source for AppSource {
         Some(Device { label: if name.is_empty() { "No output".into() } else { short_name(&name) }, worn })
     }
 
-    fn tips(&mut self) -> Option<[String; 2]> {
+    fn tip(&mut self, part: Part) -> Option<String> {
         let state = self.app.state();
-        let name = state.playing_output_name.try_lock()?.clone();
-        let config = state.config.try_lock()?;
-        let device = format!("{}\nClick for the outputs · Scroll to switch outputs", name.as_deref().unwrap_or("No output device"));
         let volume = |s: &ChannelSettings| if s.muted { "muted".to_string() } else { format!("{} %", (s.volume * 100.0).round()) };
-        let channels: Vec<String> =
-            config.channels.iter().zip(CHANNEL_NAMES).map(|(c, name)| format!("{name} {}", volume(&c.settings))).collect();
-        let meters = format!(
-            "{}\nMaster {} · Mic {}\nClick for the volumes · Scroll for the master volume",
-            channels.join(" · "),
-            volume(&config.master),
-            if config.mic.muted { "muted" } else { "on" },
-        );
-        Some([device, meters])
+        Some(match part {
+            Part::Device => {
+                let name = state.playing_output_name.try_lock()?.clone();
+                format!("{}\nClick for the outputs · Scroll to switch outputs", name.as_deref().unwrap_or("No output device"))
+            }
+            Part::Bar(i) => {
+                let config = state.config.try_lock()?;
+                if i < CHANNEL_COUNT {
+                    format!("{} {}\nClick for its volume and apps · Scroll for its volume", CHANNEL_NAMES[i], volume(&config.channels[i].settings))
+                } else if i == CHANNEL_COUNT {
+                    format!("Master {}\nClick for its volume · Scroll for its volume", volume(&config.master))
+                } else {
+                    format!("Mic {}\nClick for Mute and Listen · Scroll for its gain", if config.mic.muted { "muted" } else { "on" })
+                }
+            }
+        })
     }
 
     fn act(&mut self, action: Action) {
         let app = self.app;
-        let flyout = move |(x, y): (f64, f64), widget: bool| {
-            let _ = slint::invoke_from_event_loop(move || crate::app::toggle_flyout(&app, x, y, widget));
-        };
         match action {
-            Action::Click { at, .. } => flyout(at, true),
+            Action::Click { part, at: (x, y) } => popup::toggle(&app, popup_kind(part), x, y),
             Action::Scroll { part, steps } => {
-                let action = match (part, steps > 0) {
-                    (Part::Device, true) => "output.previous",
-                    (Part::Device, false) => "output.next",
-                    (Part::Meters, true) => "channel.master.volume_up",
-                    (Part::Meters, false) => "channel.master.volume_down",
-                };
+                let action = scroll_action(part, steps > 0);
                 for _ in 0..steps.unsigned_abs() {
-                    crate::hotkeys::trigger(action);
+                    crate::hotkeys::trigger(&action);
                 }
             }
-            Action::Menu { choice, at } => match choice {
-                MenuChoice::Widget => flyout(at, true),
-                MenuChoice::QuickControls => flyout(at, false),
+            Action::Menu { choice, at: (x, y) } => match choice {
+                MenuChoice::QuickControls => {
+                    let _ = slint::invoke_from_event_loop(move || crate::app::toggle_flyout(&app, x, y));
+                }
+                MenuChoice::WidgetSettings => {
+                    let _ = slint::invoke_from_event_loop(move || crate::mainwin::open(&app, Some("settings:general")));
+                }
                 MenuChoice::OpenApp => {
                     let _ = slint::invoke_from_event_loop(move || crate::mainwin::open(&app, None));
                 }
                 MenuChoice::Hide => {
                     widget::stop();
+                    let _ = slint::invoke_from_event_loop(popup::hide);
                     // Saving and telling the open windows may wait on the app's locks: not on this thread.
                     std::thread::spawn(move || {
                         app.state().update(|c| c.taskbar_widget = false);
@@ -169,13 +193,25 @@ mod tests {
     #[test]
     fn parts_map_to_the_widgets_meters() {
         let mut parts = TaskbarParts::default();
-        assert_eq!(shown(&parts).bars, [true, true, true, true, false, true]);
+        assert_eq!(shown(&parts, TaskbarMonitors::All).bars, [true, true, true, true, false, true]);
         parts.set("chat", false);
         parts.set("master", true);
         parts.set("mic", false);
-        let s = shown(&parts);
+        let s = shown(&parts, TaskbarMonitors::Others);
         assert_eq!(s.bars, [true, false, true, true, true, false]);
+        assert_eq!(s.taskbars, Taskbars::Others);
         assert!(s.name);
-        assert!(!parts.get("chat") && parts.get("master"));
+    }
+
+    #[test]
+    fn each_part_has_its_own_flyout_and_wheel() {
+        assert_eq!(popup_kind(Part::Device), popup::Kind::Device);
+        assert_eq!(popup_kind(Part::Bar(2)), popup::Kind::Channel(2));
+        assert_eq!(popup_kind(Part::Bar(4)), popup::Kind::Master);
+        assert_eq!(popup_kind(Part::Bar(5)), popup::Kind::Mic);
+        assert_eq!(scroll_action(Part::Bar(0), true), "channel.game.volume_up");
+        assert_eq!(scroll_action(Part::Bar(4), false), "channel.master.volume_down");
+        assert_eq!(scroll_action(Part::Bar(5), true), "mic.gain_up");
+        assert_eq!(scroll_action(Part::Device, false), "output.next");
     }
 }

@@ -93,6 +93,7 @@ pub fn run(app: AppHandle, ready: impl FnOnce() + 'static) -> Result<(), slint::
         .select()?;
 
     crate::flyout::create(&app)?;
+    crate::taskbar::popup::create(&app)?;
     crate::osd::prepare();
     create_tray(app);
     if app.state().config.lock().taskbar_widget {
@@ -127,7 +128,7 @@ fn create_tray(app: AppHandle) {
     }));
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
-            let _ = slint::invoke_from_event_loop(move || toggle_flyout(&app, position.x, position.y, false));
+            let _ = slint::invoke_from_event_loop(move || toggle_flyout(&app, position.x, position.y));
         }
     }));
     let tray = TrayIconBuilder::new()
@@ -164,25 +165,29 @@ pub fn toggle_flyout_at_tray(app: &AppHandle) {
         (r.position.x + size.width as f64 / 2.0, r.position.y)
     });
     let (x, y) = at_tray.unwrap_or_else(cursor_position);
-    toggle_flyout(app, x, y, false);
+    toggle_flyout(app, x, y);
 }
 
-/// Shows or hides the quick-controls flyout above a point (in physical pixels) on the taskbar;
-/// `widget` opens the taskbar widget's own.
-pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64, widget: bool) {
+/// Shows or hides the quick-controls flyout above a point (in physical pixels) on the taskbar.
+pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64) {
     // Clicking the tray icon while the flyout is open first takes focus from it, which hides it;
     // don't reopen it on that same click.
     if app.state().flyout_hidden_at.lock().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
         return;
     }
+    crate::flyout::toggle(app, anchor_at(x, y));
+}
+
+/// Where a flyout hangs above a point (in physical pixels) on the taskbar: the point, and that
+/// screen's work area and scale.
+pub fn anchor_at(x: f64, y: f64) -> crate::flyout::Anchor {
     let screen = work_area_at(x as i32, y as i32);
-    let anchor = crate::flyout::Anchor {
+    crate::flyout::Anchor {
         x,
         y,
         area: screen.map(|((l, t, r, b), _)| (l as f64, t as f64, r as f64, b as f64)),
         scale: screen.map_or(1.0, |(_, scale)| scale),
-    };
-    crate::flyout::toggle(app, anchor, widget);
+    }
 }
 
 fn cursor_position() -> (f64, f64) {
@@ -257,6 +262,8 @@ impl CustomApplicationHandler for WindowEvents {
                 crate::flyout::hide();
                 *self.app.state().flyout_hidden_at.lock() = Some(Instant::now());
             }
+            // A taskbar widget part's flyout hides the same way.
+            WindowEvent::Focused(false) if crate::taskbar::popup::is_window(window_id) => crate::taskbar::popup::lost_focus(),
             WindowEvent::Moved(_) if crate::mainwin::is_window(window_id) => crate::mainwin::repaint_all(),
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();

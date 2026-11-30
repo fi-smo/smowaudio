@@ -30,7 +30,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Descendants};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, SetWindowTheme, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_SUBCLASS,
-    TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+    TTM_ADDTOOLW, TTM_NEWTOOLRECTW, TTM_POP, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX,
+    TTTOOLINFOW,
     WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -65,12 +66,12 @@ pub trait Source {
     /// Each meter's level (0..1, already on the meter's scale) and whether it's off (muted, or
     /// the mic not running). None to keep what's shown, when the data is busy.
     fn sample(&mut self) -> Option<([f32; BARS], [bool; BARS])>;
-    /// Which parts to show. None to keep the current ones.
+    /// Which parts to show, and on which taskbars. None to keep the current ones.
     fn shown(&mut self) -> Option<Shown>;
     /// The device playing. None to keep what's shown.
     fn device(&mut self) -> Option<Device>;
-    /// Tooltips for the device and the meters. None to keep the current ones.
-    fn tips(&mut self) -> Option<[String; 2]>;
+    /// The tooltip for a part. None to keep the current one.
+    fn tip(&mut self, part: Part) -> Option<String>;
     /// A click, a scroll or a menu choice.
     fn act(&mut self, action: Action);
 }
@@ -83,43 +84,57 @@ pub struct Device {
     pub worn: bool,
 }
 
-/// What the strip shows besides the device's icon, which is always there.
+/// What the strip shows besides the device's icon, which is always there, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shown {
     /// The device's name next to its icon.
     pub name: bool,
     /// Each meter.
     pub bars: [bool; BARS],
+    pub taskbars: Taskbars,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Self { name: true, bars: [true; BARS] }
+        Self { name: true, bars: [true; BARS], taskbars: Taskbars::All }
     }
 }
 
+/// Which taskbars get a strip.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Taskbars {
+    All,
+    /// The main monitor's (`Shell_TrayWnd`).
+    Main,
+    /// The other monitors' (`Shell_SecondaryTrayWnd`).
+    Others,
+}
+
+/// A part of the strip, each with its own click, scroll and tooltip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
+    /// The device's icon and name.
     Device,
-    Meters,
+    /// A meter: 0..3 the channels, 4 Master, 5 the mic.
+    Bar(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
-    /// A left click; `at` is the strip's top centre on screen, to open a flyout above.
+    /// A left click; `at` is the top centre of the part on screen, to open a flyout above it.
     Click { part: Part, at: (f64, f64) },
     /// Wheel steps over a part: positive away from the user (up).
     Scroll { part: Part, steps: i32 },
-    /// A choice from the right-click menu.
+    /// A choice from the right-click menu; `at` is the strip's top centre on screen.
     Menu { choice: MenuChoice, at: (f64, f64) },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuChoice {
-    /// The widget's own flyout (what a click opens).
-    Widget,
     /// The tray icon's flyout, with everything.
     QuickControls,
+    /// What the widget shows and where (Settings).
+    WidgetSettings,
     OpenApp,
     Hide,
 }
@@ -376,6 +391,8 @@ struct Layout {
     name: i32,
     /// The meters shown.
     bars: [bool; BARS],
+    /// Each shown meter's left edge.
+    bar_x: [i32; BARS],
     scale: f32,
 }
 
@@ -389,12 +406,20 @@ impl Layout {
         let device_w = px(8.0) + px(16.0) + if name > 0 { px(7.0) + name } else { 0 } + px(8.0);
         let count = bars.iter().filter(|b| **b).count() as i32;
         let (bar, gap) = (bar_width(scale), bar_gap(scale));
-        let meters_w = if count == 0 {
-            0
-        } else {
-            px(8.0) + bar * count + gap * (count - 1) + if mic_apart(&bars) { mic_gap(scale) } else { 0 } + px(8.0)
-        };
         let between = if count == 0 { 0 } else { px(2.0) };
+        let mut bar_x = [0; BARS];
+        let mut x = device_w + between + bar_pad(scale);
+        for (i, shown) in bars.iter().enumerate() {
+            if !shown {
+                continue;
+            }
+            if i == BARS - 1 && mic_apart(&bars) {
+                x += mic_gap(scale);
+            }
+            bar_x[i] = x;
+            x += bar + gap;
+        }
+        let meters_w = if count == 0 { 0 } else { x - gap + bar_pad(scale) - (device_w + between) };
         Self {
             width: device_w + between + meters_w,
             height,
@@ -402,32 +427,54 @@ impl Layout {
             meters: (device_w + between, device_w + between + meters_w),
             name,
             bars,
+            bar_x,
             scale,
         }
     }
 
+    /// Centre of a shown meter.
+    fn bar_centre(&self, i: usize) -> i32 {
+        self.bar_x[i] + bar_width(self.scale) / 2
+    }
+
+    /// The part at `x`: the device, or the meter nearest to it.
     fn part_at(&self, x: i32) -> Option<Part> {
         if x >= self.device.0 && x < self.device.1 {
             Some(Part::Device)
         } else if x >= self.meters.0 && x < self.meters.1 {
-            Some(Part::Meters)
+            (0..BARS).filter(|i| self.bars[*i]).min_by_key(|i| (self.bar_centre(*i) - x).abs()).map(Part::Bar)
         } else {
             None
         }
     }
 
-    fn part_rect(&self, part: Part) -> RECT {
-        let (left, right) = if part == Part::Device { self.device } else { self.meters };
-        RECT { left, top: 0, right, bottom: self.height }
+    /// Left and right edge of a part: a meter reaches halfway to its neighbours.
+    fn part_span(&self, part: Part) -> (i32, i32) {
+        match part {
+            Part::Device => self.device,
+            Part::Bar(i) => {
+                let shown: Vec<usize> = (0..BARS).filter(|b| self.bars[*b]).collect();
+                let Some(at) = shown.iter().position(|b| *b == i) else { return (0, 0) };
+                let left = if at == 0 { self.meters.0 } else { (self.bar_centre(shown[at - 1]) + self.bar_centre(i) + 1) / 2 };
+                let right = shown.get(at + 1).map_or(self.meters.1, |next| (self.bar_centre(i) + self.bar_centre(*next) + 1) / 2);
+                (left, right)
+            }
+        }
     }
 }
 
 fn bar_width(scale: f32) -> i32 {
-    Layout::px(scale, 4.0).max(3)
+    Layout::px(scale, 5.0).max(3)
 }
 
+/// Wide enough for each meter to be a target of its own.
 fn bar_gap(scale: f32) -> i32 {
-    Layout::px(scale, 3.0).max(2)
+    Layout::px(scale, 7.0).max(4)
+}
+
+/// Room between the meters and their part's edges.
+fn bar_pad(scale: f32) -> i32 {
+    Layout::px(scale, 7.0)
 }
 
 /// The mic's meter stands a little apart from the channels', when there are both.
@@ -449,8 +496,8 @@ struct Strip {
     /// Position in the taskbar's client area.
     at: (i32, i32),
     painter: Painter,
-    /// The tooltips' texts, to only send changes.
-    tips: [String; 2],
+    /// The tooltip's text, to only send changes.
+    tip_text: String,
     drawn: Option<Frame>,
 }
 
@@ -464,11 +511,33 @@ impl Strip {
         }
     }
 
-    /// Its top centre on screen, where a flyout opens above.
-    fn anchor(&self) -> Option<(f64, f64)> {
+    /// The top centre on screen of a part (or of the whole strip), where its flyout opens above.
+    fn anchor(&self, part: Option<Part>) -> Option<(f64, f64)> {
         let mut rect = RECT::default();
         unsafe { GetWindowRect(self.hwnd, &mut rect) }.ok()?;
-        Some(((rect.left + rect.right) as f64 / 2.0, rect.top as f64))
+        let x = match part {
+            Some(part) => {
+                let (left, right) = self.layout.part_span(part);
+                rect.left as f64 + (left + right) as f64 / 2.0
+            }
+            None => (rect.left + rect.right) as f64 / 2.0,
+        };
+        Some((x, rect.top as f64))
+    }
+
+    /// Shows `text` in the strip's tooltip.
+    fn set_tip(&mut self, text: &str) {
+        if self.tip.is_invalid() || self.tip_text == text {
+            return;
+        }
+        let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut info = tool_info(self.hwnd, self.layout.width, self.layout.height);
+        info.lpszText = PWSTR(wide.as_mut_ptr());
+        unsafe {
+            SendMessageW(self.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&info as *const _ as isize)));
+            SendMessageW(self.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&info as *const _ as isize)));
+        }
+        self.tip_text = text.to_string();
     }
 }
 
@@ -534,16 +603,21 @@ impl Widget {
 
         // Every taskbar, and where its notification area starts. The finder only holds the lock
         // to swap in its results, so waiting for it is instant.
+        // Only the monitors chosen in Settings.
         let mut bars: Vec<(HWND, Tray)> = Vec::new();
-        if let Ok(primary) = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) } {
-            if !primary.is_invalid() {
-                bars.push((primary, Tray::Window));
+        if self.shown.taskbars != Taskbars::Others {
+            if let Ok(primary) = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) } {
+                if !primary.is_invalid() {
+                    bars.push((primary, Tray::Window));
+                }
             }
         }
-        let edges = TRAY_EDGES.lock().map(|e| e.clone()).unwrap_or_default();
-        for bar in secondary_taskbars() {
-            let edge = edges.iter().find(|(h, _)| *h == bar.0 as isize).map(|(_, e)| *e);
-            bars.push((bar, edge.map_or(Tray::Unknown, Tray::At)));
+        if self.shown.taskbars != Taskbars::Main {
+            let edges = TRAY_EDGES.lock().map(|e| e.clone()).unwrap_or_default();
+            for bar in secondary_taskbars() {
+                let edge = edges.iter().find(|(h, _)| *h == bar.0 as isize).map(|(_, e)| *e);
+                bars.push((bar, edge.map_or(Tray::Unknown, Tray::At)));
+            }
         }
 
         // Strips whose taskbar is gone (Explorer restarted, a monitor was unplugged).
@@ -602,7 +676,7 @@ impl Widget {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
-                strip.tips = Default::default();
+                strip.tip_text.clear();
             } else if unsafe { GetWindow(strip.hwnd, GW_HWNDPREV) }.is_ok_and(|w| !w.is_invalid()) {
                 // Explorer put one of its own windows over it (the Windows 11 taskbar's content).
                 unsafe {
@@ -650,12 +724,11 @@ impl Widget {
                 if !self.light {
                     let _ = SetWindowTheme(tip, w!("DarkMode_Explorer"), PCWSTR::null());
                 }
-                for part in [Part::Device, Part::Meters] {
-                    let mut empty = [0u16];
-                    let mut info = tool_info(hwnd, part, slot.layout.part_rect(part));
-                    info.lpszText = PWSTR(empty.as_mut_ptr());
-                    SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&info as *const _ as isize)));
-                }
+                // One tool over the whole strip; its text follows the part under the mouse.
+                let mut empty = [0u16];
+                let mut info = tool_info(hwnd, slot.layout.width, slot.layout.height);
+                info.lpszText = PWSTR(empty.as_mut_ptr());
+                SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&info as *const _ as isize)));
             }
             let mut strip = Strip {
                 hwnd,
@@ -665,7 +738,7 @@ impl Widget {
                 layout: slot.layout,
                 at: slot.at,
                 painter: Painter::new(slot.dpi),
-                tips: Default::default(),
+                tip_text: String::new(),
                 drawn: None,
             };
             // Drawn before it appears, so it never shows empty.
@@ -742,36 +815,24 @@ impl Widget {
         }
     }
 
+    /// The tooltip of the part under the mouse, kept up to date (volumes change while it shows).
     fn update_tips(&mut self) {
-        if self.strips.is_empty() {
-            return;
-        }
-        let Some(tips) = self.source.tips() else { return };
-        for strip in self.strips.iter_mut().filter(|s| !s.tip.is_invalid()) {
-            for (i, (part, text)) in [Part::Device, Part::Meters].into_iter().zip(&tips).enumerate() {
-                if &strip.tips[i] == text {
-                    continue;
-                }
-                let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut info = tool_info(strip.hwnd, part, strip.layout.part_rect(part));
-                info.lpszText = PWSTR(wide.as_mut_ptr());
-                unsafe {
-                    SendMessageW(strip.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&info as *const _ as isize)));
-                    SendMessageW(strip.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&info as *const _ as isize)));
-                }
-                strip.tips[i] = text.clone();
-            }
+        let Some((hwnd, part)) = self.hover else { return };
+        let Some(text) = self.source.tip(part) else { return };
+        if let Some(strip) = self.strips.iter_mut().find(|s| s.hwnd == hwnd) {
+            strip.set_tip(&text);
         }
     }
 }
 
-/// A tooltip region of a strip.
-fn tool_info(hwnd: HWND, part: Part, rect: RECT) -> TTTOOLINFOW {
+/// The tooltip tool covering a strip.
+fn tool_info(hwnd: HWND, width: i32, height: i32) -> TTTOOLINFOW {
+    let rect = RECT { left: 0, top: 0, right: width, bottom: height };
     TTTOOLINFOW {
         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
         uFlags: TTF_SUBCLASS,
         hwnd,
-        uId: if part == Part::Device { 1 } else { 2 },
+        uId: 1,
         rect,
         ..Default::default()
     }
@@ -1019,33 +1080,31 @@ fn draw(frame: &Frame, mask: &[u8]) -> Canvas {
     let px = |v: f32| v * layout.scale;
     let height = layout.height as f32;
 
-    // Hover and press, like the taskbar's own buttons.
+    // Hover and press on the part under the mouse, like the taskbar's own buttons.
     let inset = if height >= px(40.0) { px(4.0) } else { px(2.0) };
-    for (part, (left, right)) in [(Part::Device, layout.device), (Part::Meters, layout.meters)] {
-        let alpha = if frame.pressed == Some(part) {
-            0.04
-        } else if frame.hover == Some(part) {
-            if frame.light { 0.06 } else { 0.08 }
+    if let Some(part) = frame.pressed.or(frame.hover) {
+        let alpha = if frame.pressed.is_some() {
+            0.05
+        } else if frame.light {
+            0.06
         } else {
-            continue;
+            0.09
         };
+        let (left, right) = layout.part_span(part);
         canvas.round_rect(left as f32, inset, (right - left) as f32, height - 2.0 * inset, px(4.0), ink, alpha);
     }
 
     canvas.tint(mask, ink, 0.92);
 
-    let (bar, gap) = (bar_width(layout.scale) as f32, bar_gap(layout.scale) as f32);
+    let bar = bar_width(layout.scale) as f32;
     let bar_h = (height - 2.0 * inset - px(10.0)).clamp(px(8.0), px(22.0)).round();
     let bottom = ((height + bar_h) / 2.0).round();
-    let mut x = (layout.meters.0 as f32 + px(8.0)).round();
     let radius = bar / 2.0;
     for (i, &color) in colors.iter().enumerate() {
         if !layout.bars[i] {
             continue;
         }
-        if i == BARS - 1 && mic_apart(&layout.bars) {
-            x += mic_gap(layout.scale) as f32;
-        }
+        let x = layout.bar_x[i] as f32;
         if frame.off[i] {
             canvas.round_rect(x, bottom - bar_h, bar, bar_h, radius, hot, 0.5);
         } else {
@@ -1062,7 +1121,6 @@ fn draw(frame: &Frame, mask: &[u8]) -> Canvas {
                 canvas.round_rect(x, y, bar, line, 0.0, color, 0.9);
             }
         }
-        x += bar + gap;
     }
     canvas
 }
@@ -1234,6 +1292,13 @@ fn strip_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                     if w.pressed != hover {
                         w.pressed = None;
                     }
+                    // The tooltip tells what's under the mouse now: hide the old one first.
+                    if let Some(strip) = w.strips.iter().find(|s| s.hwnd == hwnd).filter(|s| !s.tip.is_invalid()) {
+                        unsafe {
+                            SendMessageW(strip.tip, TTM_POP, None, None);
+                        }
+                    }
+                    w.update_tips();
                     w.frame();
                 }
             });
@@ -1265,8 +1330,10 @@ fn strip_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
                 let clicked = part.filter(|p| w.pressed == Some((hwnd, *p)));
                 w.pressed = None;
                 w.frame();
-                if let (Some(part), Some(at)) = (clicked, w.strip(hwnd).and_then(Strip::anchor)) {
-                    w.source.act(Action::Click { part, at });
+                if let Some(part) = clicked {
+                    if let Some(at) = w.strip(hwnd).and_then(|s| s.anchor(Some(part))) {
+                        w.source.act(Action::Click { part, at });
+                    }
                 }
             });
             return LRESULT(0);
@@ -1315,12 +1382,12 @@ fn strip_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
 /// its own message loop, which keeps the timers going.
 fn show_menu(strip: HWND) {
     const CHOICES: [(MenuChoice, PCWSTR); 4] = [
-        (MenuChoice::Widget, w!("Outputs and volumes")),
-        (MenuChoice::QuickControls, w!("All quick controls")),
+        (MenuChoice::QuickControls, w!("Quick controls")),
+        (MenuChoice::WidgetSettings, w!("Widget settings…")),
         (MenuChoice::OpenApp, w!("Open Smowaudio")),
         (MenuChoice::Hide, w!("Hide from the taskbar")),
     ];
-    let Some((host, anchor)) = with_widget(|w| (w.host, w.strip(strip).and_then(Strip::anchor))) else { return };
+    let Some((host, anchor)) = with_widget(|w| (w.host, w.strip(strip).and_then(|s| s.anchor(None)))) else { return };
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (i, (choice, text)) in CHOICES.iter().enumerate() {
@@ -1353,9 +1420,28 @@ mod tests {
         let layout = Layout::new(1.25, 40, 100, all);
         assert_eq!(layout.part_at(0), Some(Part::Device));
         assert_eq!(layout.part_at(layout.device.1 - 1), Some(Part::Device));
-        assert_eq!(layout.part_at(layout.meters.0), Some(Part::Meters));
+        assert_eq!(layout.part_at(layout.meters.0), Some(Part::Bar(0)));
+        assert_eq!(layout.part_at(layout.width - 1), Some(Part::Bar(BARS - 1)));
         assert_eq!(layout.part_at(layout.width), None);
         assert!(Layout::new(1.25, 40, 0, all).width < layout.width);
+    }
+
+    #[test]
+    fn each_meter_is_its_own_target() {
+        let mut bars = [true; BARS];
+        bars[4] = false; // Master hidden
+        let layout = Layout::new(1.25, 40, 0, bars);
+        for i in [0, 1, 2, 3, 5] {
+            assert_eq!(layout.part_at(layout.bar_centre(i)), Some(Part::Bar(i)), "meter {i}");
+            let (left, right) = layout.part_span(Part::Bar(i));
+            assert!(left <= layout.bar_x[i] && right >= layout.bar_x[i] + bar_width(1.25), "meter {i} span");
+            // Every pixel of its span picks it.
+            assert!((left..right).all(|x| layout.part_at(x) == Some(Part::Bar(i))), "meter {i} span picks it");
+        }
+        // The spans tile the meters' part without gaps.
+        assert_eq!(layout.part_span(Part::Bar(0)).0, layout.meters.0);
+        assert_eq!(layout.part_span(Part::Bar(0)).1, layout.part_span(Part::Bar(1)).0);
+        assert_eq!(layout.part_span(Part::Bar(5)).1, layout.meters.1);
     }
 
     #[test]
@@ -1365,7 +1451,7 @@ mod tests {
         bars[1] = false;
         let fewer = Layout::new(1.0, 40, 0, bars);
         assert_eq!(all.width - fewer.width, bar_width(1.0) + bar_gap(1.0));
-        // No meters at all: only the device's icon, and no meters part to click.
+        // No meters at all: only the device's icon, and no meter to click.
         let none = Layout::new(1.0, 40, 0, [false; BARS]);
         assert_eq!(none.width, none.device.1);
         assert_eq!(none.part_at(none.width - 1), Some(Part::Device));

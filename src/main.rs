@@ -220,6 +220,7 @@ fn notify_config_changed(app: &AppHandle, source: &str) {
     let (handle, source) = (*app, source.to_string());
     let _ = slint::invoke_from_event_loop(move || {
         flyout::config_changed(&handle, &source);
+        taskbar::popup::config_changed(&handle, &source);
         mainwin::config_changed(&handle, &source);
     });
     refresh_tray(app);

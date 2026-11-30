@@ -263,6 +263,14 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
         refresh_now(&handle);
     });
     let handle = app.clone();
+    window.on_taskbar_monitors_picked(move |label| {
+        if let Some(monitors) = crate::config::TaskbarMonitors::from_label(&label) {
+            handle.state().update(|c| c.taskbar_monitors = monitors);
+            notify_config_changed(&handle, "main-native");
+        }
+        refresh_now(&handle);
+    });
+    let handle = app.clone();
     window.on_reset_shortcuts(move || {
         let count = handle.state().config.lock().hotkeys.len();
         if count == 0 {
@@ -1185,6 +1193,7 @@ pub fn refresh(
         })
         .collect();
     window.set_taskbar_parts(ModelRc::from(Rc::new(VecModel::from(parts))));
+    window.set_taskbar_monitors(config.taskbar_monitors.label().into());
     window.set_windows_defaults(config.set_windows_defaults);
     let errors = app.state().hotkey_errors.lock().clone();
     shortcuts(window, config, &errors);

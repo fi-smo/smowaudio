@@ -1,0 +1,241 @@
+// A small flyout for one part of the taskbar widget, opened by clicking that part: the output
+// device (the outputs and its own volume), a channel (its volume and the apps playing on it),
+// Master (its volume and the device's), or the mic (its level, Mute and Listen).
+
+import { Theme, Px, Tape, Btn, HMeter, HeadphonesIcon, MicIcon, LinkButton } from "common.slint";
+import { ChannelRow, DeviceItem, Row, Device } from "flyout.slint";
+import { AppIcon, AppBadge } from "mixer.slint";
+
+export struct PartApp {
+    icon: AppIcon,
+    level: float, // 0..1
+}
+
+export component PartWindow inherits Window {
+    // "device", "channel", "master" or "mic".
+    in property <string> kind: "channel";
+    // The channel (0..3) for "channel"; also picks the colour.
+    in property <int> channel;
+    in property <string> heading;
+    // The channel's (or Master's) volume, mute and meter.
+    in property <Row> volume-row;
+    in property <[Device]> devices;
+    in property <[PartApp]> apps;
+    // The output device's own volume, when there's a device playing.
+    in property <bool> device-shown;
+    in property <float> device-volume;
+    in property <bool> device-muted;
+    in property <string> device-name;
+    in property <string> mic-text: "…";
+    in property <bool> mic-failed;
+    in property <float> mic-level;
+    in property <bool> mic-muted;
+    in property <bool> mic-listen;
+    // Flipped to repaint the whole window (see the flyout's).
+    in property <bool> repaint;
+    out property <float> wanted-height: content.preferred-height / 1px;
+
+    callback set-volume(float);
+    callback toggle-mute;
+    callback set-device-volume(float);
+    callback toggle-device-mute;
+    callback choose-output(string);
+    callback toggle-mic-mute;
+    callback toggle-mic-listen;
+    callback open-main(string);
+    callback dismiss;
+
+    property <color> tint: kind == "device" ? Theme.focus : kind == "mic" ? Theme.mic : kind == "master" ? Theme.row-color(4) : Theme.row-color(channel);
+    property <int> index: kind == "master" ? 4 : channel;
+
+    title: "Smowaudio";
+    no-frame: true;
+    always-on-top: true;
+    width: 280px;
+    height: content.preferred-height;
+    background: Theme.window;
+    default-font-family: Theme.font-ui;
+    default-font-size: 14px;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Rectangle { background: root.repaint ? #00000001 : #00000000; }
+    Rectangle {
+        border-width: Px.hair();
+        border-color: Theme.line-strong;
+        border-radius: 8px;
+    }
+
+    content := VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // What this is, and where to see more of it.
+        HorizontalLayout {
+            height: 22px;
+            spacing: 8px;
+            Rectangle {
+                width: tape.width;
+                tape := Tape {
+                    y: (parent.height - self.height) / 2;
+                    label: root.heading;
+                    tint: root.tint;
+                    ink: root.kind == "master" ? Theme.master-ink : Theme.tape-ink;
+                }
+            }
+            Rectangle { }
+            LinkButton {
+                y: (parent.height - self.height) / 2;
+                text: root.kind == "mic" ? "Mic settings" : root.kind == "device" ? "Device settings" : root.kind == "channel" ? "Apps" : "Mixer";
+                clicked => {
+                    root.open-main(root.kind == "mic" ? "mic" : root.kind == "device" ? "settings:devices" : root.kind == "channel" ? "apps" : "mixer");
+                }
+            }
+        }
+
+        // The device: every output, one click away.
+        if root.kind == "device": Rectangle {
+            background: Theme.panel;
+            border-width: Px.hair();
+            border-color: Theme.line;
+            border-radius: 7px;
+            VerticalLayout {
+                padding: 3px;
+                spacing: 1px;
+                for d in root.devices: DeviceItem {
+                    d: d;
+                    chosen => { root.choose-output(d.id); }
+                }
+            }
+        }
+
+        // Volumes: the channel's or Master's, and the device's own (for the device and Master).
+        if root.kind != "mic": Rectangle {
+            background: Theme.panel;
+            border-width: Px.hair();
+            border-color: Theme.line;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 1px;
+                if root.kind == "channel" || root.kind == "master": ChannelRow {
+                    data: root.volume-row;
+                    index: root.index;
+                    volume(v) => { root.set-volume(v); }
+                    mute => { root.toggle-mute(); }
+                }
+                if root.kind != "channel" && root.device-shown: ChannelRow {
+                    data: { name: "Device", volume: root.device-volume, muted: root.device-muted, level: 0, peak: 0 };
+                    index: 5;
+                    divider: root.kind == "master";
+                    top: 1;
+                    has-meter: false;
+                    c: Theme.focus;
+                    spoken-name: root.device-name + " (device)";
+                    volume(v) => { root.set-device-volume(v); }
+                    mute => { root.toggle-device-mute(); }
+                }
+                if root.kind == "device" && !root.device-shown: Text {
+                    height: 36px;
+                    text: "This device has no volume of its own.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // A channel: the apps that play on it.
+        if root.kind == "channel": Rectangle {
+            background: Theme.panel;
+            border-width: Px.hair();
+            border-color: Theme.line;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                Text {
+                    text: root.apps.length == 0 ? "No apps on " + root.heading + " right now" : "Playing here";
+                    color: Theme.muted;
+                    font-size: 11px;
+                }
+                for a in root.apps: HorizontalLayout {
+                    height: 22px;
+                    spacing: 8px;
+                    AppBadge { app: a.icon; tint: root.tint; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: a.icon.name;
+                            color: a.icon.live ? Theme.text : Theme.muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                        HMeter { height: 3px; level: a.level; single-color: true; }
+                    }
+                }
+            }
+        }
+
+        // The mic: state and level, then Mute and Listen.
+        if root.kind == "mic": Rectangle {
+            background: Theme.panel;
+            border-width: Px.hair();
+            border-color: root.mic-failed ? Theme.warn.mix(Theme.line, 0.45) : Theme.line;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text {
+                    text: root.mic-text;
+                    color: root.mic-failed ? Theme.warn : Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+                HMeter { level: root.mic-level; single-color: true; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 26px;
+                    mic-mute := Btn {
+                        on: root.mic-muted;
+                        label: root.mic-muted ? "Unmute the mic" : "Mute the mic";
+                        clicked => { root.toggle-mic-mute(); }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            MicIcon { width: 14px; tint: mic-mute.ink; }
+                            Text { text: "Mute"; font-size: 12px; color: mic-mute.ink; vertical-alignment: center; }
+                        }
+                    }
+                    mic-listen := Btn {
+                        on: root.mic-listen;
+                        on-color: Theme.mic;
+                        label: "Listen to the mic";
+                        clicked => { root.toggle-mic-listen(); }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            HeadphonesIcon {
+                                width: 14px;
+                                height: 14px;
+                                y: Px.align((parent.height - 14px) / 2, parent.absolute-position.y);
+                                tint: mic-listen.ink;
+                            }
+                            Text { text: "Listen"; font-size: 12px; color: mic-listen.ink; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

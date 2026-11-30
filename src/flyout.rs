@@ -12,11 +12,11 @@ use slint::winit_030::{winit, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, VecModel};
 
 use crate::audio::device::{self, Flow};
-use crate::config::{TaskbarParts, CHANNEL_COUNT, CHANNEL_NAMES};
+use crate::config::{CHANNEL_COUNT, CHANNEL_NAMES};
 use crate::app::AppHandle;
 use crate::{audio, notify_config_changed};
 
-use crate::ui::{Device, FlyoutWindow, Px, Row, Theme, WidgetPart};
+use crate::ui::{Device, FlyoutWindow, Px, Row, Theme};
 
 /// Width of the flyout, in logical pixels; its height follows its content.
 const WIDTH: f32 = 320.0;
@@ -36,13 +36,7 @@ struct Flyout {
     window: FlyoutWindow,
     rows: Rc<VecModel<Row>>,
     devices: Rc<VecModel<Device>>,
-    /// The taskbar widget's parts, as toggles (widget mode).
-    parts: Rc<VecModel<WidgetPart>>,
-    /// Opened from the taskbar widget: only what it shows.
-    widget: bool,
-    /// Where it was last opened, to place it again when its height changes.
-    anchor: Option<Anchor>,
-    /// Per channel (then Master): peak hold (0..1) and when it was last raised.
+    /// Per row: peak hold (0..1) and when it was last raised.
     holds: Vec<(f32, Instant)>,
     meter_timer: slint::Timer,
     /// Meter timer ticks, for reading the device volume less often.
@@ -66,10 +60,8 @@ pub fn create(app: &AppHandle) -> Result<(), slint::PlatformError> {
     window.global::<Theme>().set_dark(!crate::apps_use_light_theme());
     let rows = Rc::new(VecModel::<Row>::default());
     let devices = Rc::new(VecModel::<Device>::default());
-    let parts = Rc::new(VecModel::<WidgetPart>::default());
     window.set_rows(ModelRc::from(rows.clone()));
     window.set_devices(ModelRc::from(devices.clone()));
-    window.set_widget_parts(ModelRc::from(parts.clone()));
     wire_callbacks(&window, app);
 
     FLYOUT.with(|f| {
@@ -77,9 +69,6 @@ pub fn create(app: &AppHandle) -> Result<(), slint::PlatformError> {
             window,
             rows,
             devices,
-            parts,
-            widget: false,
-            anchor: None,
             holds: vec![(0.0, Instant::now()); CHANNEL_COUNT + 1],
             meter_timer: slint::Timer::default(),
             ticks: 0,
@@ -111,18 +100,12 @@ fn wire_callbacks(window: &FlyoutWindow, app: &AppHandle) {
         // the keyboard, the scroll wheel or a screen reader only shows once the row has it.
         FLYOUT.with(|f| {
             if let Some(f) = f.borrow().as_ref() {
-                if let Some((i, mut r)) = f.rows.iter().enumerate().find(|(_, r)| r.id == row) {
+                if let Some(mut r) = f.rows.row_data(row as usize) {
                     r.volume = volume;
-                    f.rows.set_row_data(i, r);
+                    f.rows.set_row_data(row as usize, r);
                 }
             }
         });
-    });
-    let handle = app.clone();
-    window.on_toggle_widget_part(move |key, on| {
-        crate::taskbar::set_part(&handle, &key, on);
-        refresh(&handle);
-        replace_later();
     });
     let handle = app.clone();
     window.on_toggle_mute(move |row| {
@@ -186,7 +169,7 @@ fn wire_callbacks(window: &FlyoutWindow, app: &AppHandle) {
 }
 
 /// Changes one row's settings (0..3 channels, 4 Master) and tells the rest of the app.
-fn update_row(app: &AppHandle, row: usize, change: impl FnOnce(&mut crate::dsp::chain::ChannelSettings)) {
+pub(crate) fn update_row(app: &AppHandle, row: usize, change: impl FnOnce(&mut crate::dsp::chain::ChannelSettings)) {
     let state = app.state();
     if row < CHANNEL_COUNT {
         let mut settings = state.config.lock().channels[row].settings.clone();
@@ -200,34 +183,17 @@ fn update_row(app: &AppHandle, row: usize, change: impl FnOnce(&mut crate::dsp::
     notify_config_changed(app, "flyout");
 }
 
-/// Shows the flyout above `anchor`, or hides it if it's open; `widget` opens the taskbar widget's
-/// own (only what the widget shows, and which parts it shows). Call from any thread.
-pub fn toggle(app: &AppHandle, anchor: Anchor, widget: bool) {
+/// Shows the flyout above `anchor`, or hides it if it's open. Call from any thread.
+pub fn toggle(app: &AppHandle, anchor: Anchor) {
     let app = *app;
     let _ = slint::invoke_from_event_loop(move || {
-        let open = FLYOUT.with(|f| f.borrow().as_ref().filter(|f| f.window.window().is_visible()).map(|f| f.widget));
-        match open {
-            // Open from the other place (the tray, or the widget): show the one asked for.
-            Some(mode) if mode != widget => {
-                hide();
-                show(&app, anchor, widget);
-            }
-            Some(_) => hide(),
-            None => show(&app, anchor, widget),
+        let open = FLYOUT.with(|f| f.borrow().as_ref().is_some_and(|f| f.window.window().is_visible()));
+        if open {
+            hide();
+        } else {
+            crate::taskbar::popup::hide();
+            show(&app, anchor);
         }
-    });
-}
-
-/// Places the open flyout again once its height has changed (the widget's parts toggled).
-fn replace_later() {
-    slint::Timer::single_shot(Duration::from_millis(16), || {
-        FLYOUT.with(|f| {
-            let f = f.borrow();
-            let Some(f) = f.as_ref() else { return };
-            let Some(anchor) = f.anchor.filter(|_| f.window.window().is_visible()) else { return };
-            let height = f.window.get_wanted_height() as f64 * anchor.scale;
-            place(&f.window, anchor, (WIDTH as f64 * anchor.scale, height));
-        })
     });
 }
 
@@ -241,13 +207,7 @@ pub fn hide() {
     });
 }
 
-fn show(app: &AppHandle, anchor: Anchor, widget: bool) {
-    FLYOUT.with(|f| {
-        if let Some(f) = f.borrow_mut().as_mut() {
-            f.widget = widget;
-            f.anchor = Some(anchor);
-        }
-    });
+fn show(app: &AppHandle, anchor: Anchor) {
     refresh(app);
     FLYOUT.with(|f| {
         let mut f = f.borrow_mut();
@@ -260,10 +220,10 @@ fn show(app: &AppHandle, anchor: Anchor, widget: bool) {
         // Place it from its layout's size before it appears, then again from the window's real
         // size: the first show lays out the rows just filled in, so only then is the height final.
         let estimate = (WIDTH as f64 * anchor.scale, f.window.get_wanted_height() as f64 * anchor.scale);
-        place(&f.window, anchor, estimate);
+        place(f.window.window(), anchor, estimate);
         if f.window.show().is_ok() {
             let size = f.window.window().size();
-            place(&f.window, anchor, (size.width as f64, size.height as f64));
+            place(f.window.window(), anchor, (size.width as f64, size.height as f64));
             // Take focus, so the scroll wheel works over the sliders straight away and clicking
             // elsewhere hides it again. winit only asks Windows for focus once the window is
             // visible, which it isn't until `show` has run its course, so ask a moment later.
@@ -308,8 +268,8 @@ fn focus(retry: bool) {
     });
 }
 
-/// Puts the flyout (`size` in physical pixels) above the anchor, inside the screen's work area.
-fn place(window: &FlyoutWindow, anchor: Anchor, (width, height): (f64, f64)) {
+/// Puts a flyout (`size` in physical pixels) above the anchor, inside the screen's work area.
+pub(crate) fn place(window: &slint::Window, anchor: Anchor, (width, height): (f64, f64)) {
     let margin = MARGIN * anchor.scale;
     let mut x = anchor.x - width / 2.0;
     let mut y = anchor.y - height - margin;
@@ -317,7 +277,7 @@ fn place(window: &FlyoutWindow, anchor: Anchor, (width, height): (f64, f64)) {
         x = x.clamp(left + margin, (right - width - margin).max(left + margin));
         y = (bottom - height - margin).max(top + margin);
     }
-    window.window().set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
 fn refresh_if_visible(app: &AppHandle) {
@@ -332,75 +292,34 @@ fn refresh(app: &AppHandle) {
     let state = app.state();
     let config = state.config.lock().clone();
     let status = state.engine.lock().as_ref().map(|e| e.shared.status.lock().clone()).unwrap_or_default();
-    let render = device::list(Flow::Render).unwrap_or_default();
-    let active_mic = device::resolve_physical(Flow::Capture, config.mic_device.as_deref(), config.previous_default(Flow::Capture).as_deref())
-        .ok()
-        .and_then(|d| device::friendly_name(&d).ok());
+    let (output_label, outputs) = output_choices(&config);
+    let (mic_text, mic_failed) = mic_summary(&config, status.get("Microphone").map(String::as_str));
 
     FLYOUT.with(|f| {
         let f = f.borrow();
         let Some(f) = f.as_ref() else { return };
         let w = &f.window;
 
-        // Rows: the channels, then Master; from the widget only those it shows. Levels are left
-        // to the meter timer.
-        let parts = config.taskbar_parts;
-        let shown = if f.widget { parts.rows() } else { [true; CHANNEL_COUNT + 1] };
+        // Rows: the channels, then Master. Levels are left to the meter timer.
         let settings = config.channels.iter().map(|c| &c.settings).chain(std::iter::once(&config.master));
-        let rows: Vec<Row> = settings
-            .zip(CHANNEL_NAMES.iter().copied().chain(["Master"]))
-            .enumerate()
-            .filter(|(id, _)| shown[*id])
-            .map(|(id, (s, name))| {
-                let old = f.rows.iter().find(|r| r.id == id as i32);
-                Row {
-                    id: id as i32,
-                    name: name.into(),
-                    volume: s.volume,
-                    muted: s.muted,
-                    level: old.as_ref().map_or(0.0, |r| r.level),
-                    peak: old.as_ref().map_or(0.0, |r| r.peak),
-                }
-            })
-            .collect();
-        let same_rows = rows.len() == f.rows.row_count() && rows.iter().zip(f.rows.iter()).all(|(a, b)| a.id == b.id);
-        if same_rows {
-            for (i, row) in rows.into_iter().enumerate() {
+        for (i, (s, name)) in settings.zip(CHANNEL_NAMES.iter().copied().chain(["Master"])).enumerate() {
+            let old = f.rows.row_data(i);
+            let row = Row {
+                name: name.into(),
+                volume: s.volume,
+                muted: s.muted,
+                level: old.as_ref().map_or(0.0, |r| r.level),
+                peak: old.as_ref().map_or(0.0, |r| r.peak),
+            };
+            if i < f.rows.row_count() {
                 f.rows.set_row_data(i, row);
+            } else {
+                f.rows.push(row);
             }
-        } else {
-            f.rows.set_vec(rows);
         }
 
-        // The widget's own: which parts it shows, and the mic panel only if it shows the mic.
-        w.set_widget_mode(f.widget);
-        w.set_mic_shown(!f.widget || parts.mic);
-        let toggles: Vec<WidgetPart> = TaskbarParts::ALL
-            .iter()
-            .map(|(key, label, tint)| WidgetPart { key: (*key).into(), label: (*label).into(), on: parts.get(key), tint: *tint })
-            .collect();
-        if f.parts.iter().ne(toggles.iter().cloned()) {
-            f.parts.set_vec(toggles);
-        }
-
-        // Output: Automatic, then the physical devices.
-        let physical: Vec<_> = render.iter().filter(|d| !d.is_virtual()).collect();
-        let current = config.output_device.as_deref();
-        let selected = physical.iter().find(|d| Some(d.id.as_str()) == current);
-        w.set_output_label(selected.map_or("Automatic".into(), |d| short_name(&d.name)).into());
-        let mut list = vec![Device {
-            id: "".into(),
-            label: "Automatic".into(),
-            title: "Your usual default headphones or speakers".into(),
-            selected: current.is_none(),
-        }];
-        list.extend(physical.iter().map(|d| Device {
-            id: d.id.as_str().into(),
-            label: short_name(&d.name).into(),
-            title: d.name.as_str().into(),
-            selected: Some(d.id.as_str()) == current,
-        }));
-        f.devices.set_vec(list);
+        w.set_output_label(output_label.into());
+        f.devices.set_vec(outputs);
 
         // Status pill: a mic that's switched off isn't a problem; the mic panel says so.
         let mut bad: Vec<&String> = status
@@ -421,24 +340,55 @@ fn refresh(app: &AppHandle) {
         );
 
         // Mic panel.
-        let mic_state = status.get("Microphone");
-        let stopped = mic_state.is_some_and(|s| s != "running");
-        let off = stopped && mic_state.is_some_and(|s| device_missing(s));
-        let name = active_mic.as_deref().map_or("Automatic".to_string(), short_name);
-        w.set_mic_text(
-            match mic_state {
-                None => "No Virtual Mic cable set up".to_string(),
-                Some(_) if !stopped => format!("{} · {name}", if config.mic.muted { "Muted" } else { "Live" }),
-                Some(_) if off => "Off · not connected".to_string(),
-                Some(_) => "Mic stopped".to_string(),
-            }
-            .into(),
-        );
-        w.set_mic_failed(stopped && !off);
+        w.set_mic_text(mic_text.into());
+        w.set_mic_failed(mic_failed);
         w.set_mic_muted(config.mic.muted);
         w.set_mic_listen(config.mic.monitor);
     });
     refresh_device(app);
+}
+
+/// The output picker's label (the chosen device, or Automatic), and its choices: Automatic, then
+/// the physical devices.
+pub(crate) fn output_choices(config: &crate::config::Config) -> (String, Vec<Device>) {
+    let render = device::list(Flow::Render).unwrap_or_default();
+    let physical: Vec<_> = render.iter().filter(|d| !d.is_virtual()).collect();
+    let current = config.output_device.as_deref();
+    let selected = physical.iter().find(|d| Some(d.id.as_str()) == current);
+    let label = selected.map_or("Automatic".into(), |d| short_name(&d.name));
+    let mut list = vec![Device {
+        id: "".into(),
+        label: "Automatic".into(),
+        title: "Your usual default headphones or speakers".into(),
+        selected: current.is_none(),
+    }];
+    list.extend(physical.iter().map(|d| Device {
+        id: d.id.as_str().into(),
+        label: short_name(&d.name).into(),
+        title: d.name.as_str().into(),
+        selected: Some(d.id.as_str()) == current,
+    }));
+    (label, list)
+}
+
+/// The mic's state line ("Live · Blue Yeti", "Off · not connected") and whether it has failed,
+/// from its stream's status.
+pub(crate) fn mic_summary(config: &crate::config::Config, mic_state: Option<&str>) -> (String, bool) {
+    let stopped = mic_state.is_some_and(|s| s != "running");
+    let off = stopped && mic_state.is_some_and(device_missing);
+    let text = match mic_state {
+        None => "No Virtual Mic cable set up".to_string(),
+        Some(_) if !stopped => {
+            let active = device::resolve_physical(Flow::Capture, config.mic_device.as_deref(), config.previous_default(Flow::Capture).as_deref())
+                .ok()
+                .and_then(|d| device::friendly_name(&d).ok());
+            let name = active.as_deref().map_or("Automatic".to_string(), short_name);
+            format!("{} · {name}", if config.mic.muted { "Muted" } else { "Live" })
+        }
+        Some(_) if off => "Off · not connected".to_string(),
+        Some(_) => "Mic stopped".to_string(),
+    };
+    (text, stopped && !off)
 }
 
 /// The device row: the playing device's own volume, which the speaker's buttons (or Windows) can
@@ -482,12 +432,11 @@ fn update_meters(app: &AppHandle) {
     FLYOUT.with(|f| {
         let mut f = f.borrow_mut();
         let Some(f) = f.as_mut() else { return };
-        let levels: Vec<[f32; 2]> = meters.channels.iter().chain(std::iter::once(&meters.master)).copied().collect();
-        for i in 0..f.rows.row_count() {
+        let levels = meters.channels.iter().chain(std::iter::once(&meters.master));
+        for (i, pair) in levels.enumerate() {
             let Some(mut row) = f.rows.row_data(i) else { continue };
-            let Some(pair) = levels.get(row.id as usize) else { continue };
             let level = if row.muted { 0.0 } else { meter_fraction(pair[0].max(pair[1])) };
-            let (hold, at) = &mut f.holds[row.id as usize];
+            let (hold, at) = &mut f.holds[i];
             if level >= *hold {
                 *hold = level;
                 *at = now;

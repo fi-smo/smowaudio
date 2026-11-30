@@ -8,7 +8,7 @@ mod widget;
 
 use std::time::{Duration, Instant};
 
-use widget::{Action, Device, MenuChoice, Shown, Source, BARS};
+use widget::{Action, Device, MenuChoice, Part, Shown, Source, Taskbars, BARS};
 
 struct Sample {
     started: Instant,
@@ -36,9 +36,12 @@ impl Source for Sample {
     fn shown(&mut self) -> Option<Shown> {
         // `parts=` and letters: n(ame) g c m a M(aster) i (mic), e.g. `parts=ngmMi`.
         let spec = std::env::args().find_map(|a| a.strip_prefix("parts=").map(str::to_string));
-        let Some(spec) = spec else { return Some(Shown { name: true, bars: [true, true, true, true, false, true] }) };
+        let Some(spec) = spec else {
+            return Some(Shown { name: true, bars: [true, true, true, true, false, true], taskbars: Taskbars::All });
+        };
         let has = |c: char| spec.contains(c);
-        Some(Shown { name: has('n'), bars: [has('g'), has('c'), has('m'), has('a'), has('M'), has('i')] })
+        let bars = [has('g'), has('c'), has('m'), has('a'), has('M'), has('i')];
+        Some(Shown { name: has('n'), bars, taskbars: Taskbars::All })
     }
 
     fn device(&mut self) -> Option<Device> {
@@ -50,12 +53,12 @@ impl Source for Sample {
         Some(Device { label: self.label.clone(), worn })
     }
 
-    fn tips(&mut self) -> Option<[String; 2]> {
-        Some([
-            format!("Speakers ({})\nClick to choose the output · Scroll to switch outputs", self.label),
-            "Game 80 % · Chat 100 % · Media 65 % · Aux muted\nMaster 70 % · Mic on\nClick for quick controls · Scroll for the master volume"
-                .into(),
-        ])
+    fn tip(&mut self, part: Part) -> Option<String> {
+        const NAMES: [&str; BARS] = ["Game", "Chat", "Media", "Aux", "Master", "Mic"];
+        Some(match part {
+            Part::Device => format!("{}\nClick for the outputs · Scroll to switch outputs", self.label),
+            Part::Bar(i) => format!("{} 80 %\nClick for its own flyout · Scroll for its volume", NAMES[i]),
+        })
     }
 
     fn act(&mut self, action: Action) {
