@@ -711,3 +711,63 @@ export component LinkButton inherits Rectangle {
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
 }
+
+/// Something the taskbar widget can show: the device name, a channel's meter, the mic's.
+export struct WidgetPart {
+    key: string, // "name", "game", "chat", "media", "aux", "master", "mic"
+    label: string,
+    on: bool,
+    tint: int, // Theme.row-color index, 5 the mic, -1 none
+}
+
+/// The widget's parts as toggles, in a grid of equal cells.
+export component PartGrid inherits Rectangle {
+    in property <[WidgetPart]> parts;
+    in property <int> columns: 4;
+    in property <length> gap: 6px;
+    callback toggled(string, bool);
+    property <length> cell-w: (self.width - (columns - 1) * gap) / columns;
+    property <length> cell-h: 26px;
+    height: ceil(parts.length / columns) * (cell-h + gap) - gap;
+    for p[i] in root.parts: Rectangle {
+        x: mod(i, root.columns) * (root.cell-w + root.gap);
+        y: floor(i / root.columns) * (root.cell-h + root.gap);
+        width: root.cell-w;
+        height: root.cell-h;
+        property <color> c: p.tint == 5 ? Theme.mic : p.tint >= 0 ? Theme.row-color(p.tint) : Theme.muted;
+        border-radius: 6px;
+        border-width: Px.hair();
+        border-color: p.on ? c.mix(Theme.line, 0.55) : chip-ta.has-hover ? Theme.line-strong : Theme.line;
+        background: p.on ? c.mix(Theme.panel, 0.14) : chip-ta.has-hover ? Theme.raised : transparent;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 6px;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                y: Px.align((parent.height - 7px) / 2, parent.absolute-position.y);
+                border-radius: 3.5px;
+                border-width: p.on ? 0 : Px.hair();
+                border-color: Theme.faint;
+                background: p.on ? c : transparent;
+            }
+            Text {
+                text: p.label;
+                color: p.on ? Theme.text : Theme.faint;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        chip-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggled(p.key, !p.on); }
+        }
+        accessible-role: checkbox;
+        accessible-checkable: true;
+        accessible-checked: p.on;
+        accessible-label: "Show " + p.label + " in the taskbar widget";
+        accessible-action-default => { root.toggled(p.key, !p.on); }
+    }
+}

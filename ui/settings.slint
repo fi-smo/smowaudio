@@ -1,7 +1,7 @@
 // Settings: Devices (playback, recording, cables, delay), General (sign-in, Windows defaults,
 // stream health, log), Shortcuts and Updates (version, automatic installs, what's new, changelog).
 
-import { Theme, Px, Icon, Tape, Switch, Seg, TextButton, LinkButton, Glyph, Glyphs } from "common.slint";
+import { Theme, Px, Icon, Tape, Switch, Seg, TextButton, LinkButton, Glyph, Glyphs, WidgetPart, PartGrid } from "common.slint";
 
 export struct SelectOption {
     id: string, // "" = the empty choice (Automatic, None)
@@ -208,7 +208,8 @@ component SettingRow inherits Rectangle {
     text := VerticalLayout {
         x: 16px;
         y: (parent.height - self.height) / 2;
-        width: parent.width - 32px - (root.fit ? 0 : root.control-width + 24px);
+        // Up to the control, so a long help text wraps before it rather than under it.
+        width: parent.width - 32px - (root.fit ? control.preferred-width + 24px : root.control-width + 24px);
         height: self.preferred-height;
         spacing: 2px;
         Text { text: root.label; color: Theme.text; font-size: 13px; overflow: elide; }
@@ -219,7 +220,7 @@ component SettingRow inherits Rectangle {
             wrap: word-wrap;
         }
     }
-    HorizontalLayout {
+    control := HorizontalLayout {
         x: parent.width - 16px - self.width;
         y: (parent.height - 30px) / 2;
         width: root.fit ? self.preferred-width : root.control-width;
@@ -414,6 +415,7 @@ export component SettingsView inherits VerticalLayout {
     // General.
     in property <bool> launch-at-login;
     in property <bool> taskbar-widget;
+    in property <[WidgetPart]> taskbar-parts;
     in property <bool> windows-defaults;
     // Shortcuts.
     in property <[ShortcutGroup]> shortcut-groups;
@@ -609,9 +611,21 @@ export component SettingsView inherits VerticalLayout {
         }
         SettingRow {
             label: "Taskbar widget";
-            help: "The output device and live meters for every channel and the mic, next to the tray icons. Click for quick controls; scroll over the device to switch outputs, over the meters for the master volume.";
+            help: "The output device and live meters next to the tray icons, on every monitor. Click it for the outputs and volumes; scroll over the device to switch outputs, over the meters for the master volume. Choose what it shows below.";
             fit: true;
             Switch { checked: root.taskbar-widget; label: "Taskbar widget"; toggled(v) => { root.preference("taskbar_widget", v); } }
+        }
+        // Which parts the widget shows (the same toggles as in its flyout).
+        if root.taskbar-widget: Rectangle {
+            height: parts-grid.height + 12px;
+            parts-grid := PartGrid {
+                x: 16px;
+                y: 0;
+                width: min(parent.width - 32px, 7 * 82px);
+                columns: 7;
+                parts: root.taskbar-parts;
+                toggled(key, on) => { root.preference("taskbar_part:" + key, on); }
+            }
         }
         Rectangle {
             height: defaults-col.preferred-height + 24px;

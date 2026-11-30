@@ -1,6 +1,6 @@
 //! Puts the taskbar widget on the taskbar with moving sample meters, for checking its look and
 //! clicks without the app around it (it can run next to an installed Smowaudio):
-//! `cargo run --example taskbar_preview [seconds] [device name] [muted]`
+//! `cargo run --example taskbar_preview [seconds] [device name] [muted] [parts=ngcmaMi]`
 //! Clicks, scrolling and menu choices are printed; "Hide from the taskbar" or the time limit ends it.
 #[allow(dead_code)]
 #[path = "../src/taskbar/widget.rs"]
@@ -8,7 +8,7 @@ mod widget;
 
 use std::time::{Duration, Instant};
 
-use widget::{Action, Device, MenuChoice, Source, BARS};
+use widget::{Action, Device, MenuChoice, Shown, Source, BARS};
 
 struct Sample {
     started: Instant,
@@ -22,19 +22,23 @@ impl Source for Sample {
         let t = self.started.elapsed().as_secs_f32();
         // Game busy, Chat in bursts of speech, Media steady, Aux silent, the mic talking now and then.
         let speech = |t: f32| if (t * 0.7).sin() > 0.2 { 0.55 + 0.3 * (t * 9.0).sin().abs() } else { 0.0 };
-        let levels = [
-            0.7 + 0.2 * (t * 5.3).sin() * (t * 1.7).cos(),
-            speech(t),
-            0.62 + 0.08 * (t * 3.1).sin(),
-            0.0,
-            speech(t + 2.5),
-        ];
+        let game = 0.7 + 0.2 * (t * 5.3).sin() * (t * 1.7).cos();
+        let media = 0.62 + 0.08 * (t * 3.1).sin();
+        let levels = [game, speech(t), media, 0.0, game.max(media) + 0.04, speech(t + 2.5)];
         let mut off = [false; BARS];
         if self.muted {
             off[3] = true;
             off[BARS - 1] = true;
         }
         Some((levels, off))
+    }
+
+    fn shown(&mut self) -> Option<Shown> {
+        // `parts=` and letters: n(ame) g c m a M(aster) i (mic), e.g. `parts=ngmMi`.
+        let spec = std::env::args().find_map(|a| a.strip_prefix("parts=").map(str::to_string));
+        let Some(spec) = spec else { return Some(Shown { name: true, bars: [true, true, true, true, false, true] }) };
+        let has = |c: char| spec.contains(c);
+        Some(Shown { name: has('n'), bars: [has('g'), has('c'), has('m'), has('a'), has('M'), has('i')] })
     }
 
     fn device(&mut self) -> Option<Device> {

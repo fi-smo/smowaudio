@@ -37,8 +37,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// The meters: Game, Chat, Media, Aux, then the mic.
-pub const BARS: usize = 5;
+/// The meters: Game, Chat, Media, Aux, Master, then the mic.
+pub const BARS: usize = 6;
 
 /// How often the meters are read while the strip is up (it only redraws when they change).
 const FRAME_EVERY: Duration = Duration::from_millis(33);
@@ -51,8 +51,8 @@ const PEAK_HOLD: Duration = Duration::from_millis(900);
 const TIMER_FRAME: usize = 1;
 const TIMER_CHECK: usize = 2;
 /// The app's channel colours (ui/common.slint), for dark and light taskbars.
-const DARK_COLORS: [u32; BARS] = [0xf0a23b, 0x4cc4a0, 0xea6a92, 0x949bff, 0x6cc0f2];
-const LIGHT_COLORS: [u32; BARS] = [0xb86e0c, 0x13896d, 0xbd3a66, 0x5059cf, 0x1b7fb8];
+const DARK_COLORS: [u32; BARS] = [0xf0a23b, 0x4cc4a0, 0xea6a92, 0x949bff, 0xd9d5cc, 0x6cc0f2];
+const LIGHT_COLORS: [u32; BARS] = [0xb86e0c, 0x13896d, 0xbd3a66, 0x5059cf, 0x3a404c, 0x1b7fb8];
 const DARK_HOT: u32 = 0xec5b56;
 const LIGHT_HOT: u32 = 0xcf423c;
 /// Segoe Fluent Icons / MDL2 Assets: Headphone and Speakers.
@@ -65,6 +65,8 @@ pub trait Source {
     /// Each meter's level (0..1, already on the meter's scale) and whether it's off (muted, or
     /// the mic not running). None to keep what's shown, when the data is busy.
     fn sample(&mut self) -> Option<([f32; BARS], [bool; BARS])>;
+    /// Which parts to show. None to keep the current ones.
+    fn shown(&mut self) -> Option<Shown>;
     /// The device playing. None to keep what's shown.
     fn device(&mut self) -> Option<Device>;
     /// Tooltips for the device and the meters. None to keep the current ones.
@@ -79,6 +81,21 @@ pub struct Device {
     pub label: String,
     /// Headphones or a headset rather than speakers, for its icon.
     pub worn: bool,
+}
+
+/// What the strip shows besides the device's icon, which is always there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shown {
+    /// The device's name next to its icon.
+    pub name: bool,
+    /// Each meter.
+    pub bars: [bool; BARS],
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self { name: true, bars: [true; BARS] }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,8 +116,10 @@ pub enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuChoice {
+    /// The widget's own flyout (what a click opens).
+    Widget,
+    /// The tray icon's flyout, with everything.
     QuickControls,
-    ChooseOutput,
     OpenApp,
     Hide,
 }
@@ -353,8 +372,10 @@ struct Layout {
     /// Left and right edge of each part.
     device: (i32, i32),
     meters: (i32, i32),
-    /// The device name's width; 0 when there's only room for the icon.
+    /// The device name's width; 0 when it's hidden or there's only room for the icon.
     name: i32,
+    /// The meters shown.
+    bars: [bool; BARS],
     scale: f32,
 }
 
@@ -363,18 +384,24 @@ impl Layout {
         (v * scale).round() as i32
     }
 
-    fn new(scale: f32, height: i32, name: i32) -> Self {
+    fn new(scale: f32, height: i32, name: i32, bars: [bool; BARS]) -> Self {
         let px = |v: f32| Self::px(scale, v);
         let device_w = px(8.0) + px(16.0) + if name > 0 { px(7.0) + name } else { 0 } + px(8.0);
+        let count = bars.iter().filter(|b| **b).count() as i32;
         let (bar, gap) = (bar_width(scale), bar_gap(scale));
-        let meters_w = px(8.0) + bar * BARS as i32 + gap * (BARS as i32 - 1) + px(3.0) + px(8.0);
-        let between = px(2.0);
+        let meters_w = if count == 0 {
+            0
+        } else {
+            px(8.0) + bar * count + gap * (count - 1) + if mic_apart(&bars) { mic_gap(scale) } else { 0 } + px(8.0)
+        };
+        let between = if count == 0 { 0 } else { px(2.0) };
         Self {
             width: device_w + between + meters_w,
             height,
             device: (0, device_w),
             meters: (device_w + between, device_w + between + meters_w),
             name,
+            bars,
             scale,
         }
     }
@@ -401,6 +428,15 @@ fn bar_width(scale: f32) -> i32 {
 
 fn bar_gap(scale: f32) -> i32 {
     Layout::px(scale, 3.0).max(2)
+}
+
+/// The mic's meter stands a little apart from the channels', when there are both.
+fn mic_apart(bars: &[bool; BARS]) -> bool {
+    bars[BARS - 1] && bars[..BARS - 1].iter().any(|b| *b)
+}
+
+fn mic_gap(scale: f32) -> i32 {
+    Layout::px(scale, 3.0)
 }
 
 /// The strip on one taskbar.
@@ -443,6 +479,7 @@ struct Widget {
     taskbar_created: u32,
     strips: Vec<Strip>,
     device: Device,
+    shown: Shown,
     light: bool,
     levels: [f32; BARS],
     off: [bool; BARS],
@@ -467,6 +504,7 @@ impl Widget {
             taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             strips: Vec::new(),
             device: Device::default(),
+            shown: Shown::default(),
             light: taskbar_light(),
             levels: [0.0; BARS],
             off: [false; BARS],
@@ -489,6 +527,9 @@ impl Widget {
         self.light = taskbar_light();
         if let Some(device) = self.source.device() {
             self.device = device;
+        }
+        if let Some(shown) = self.source.shown() {
+            self.shown = shown;
         }
 
         // Every taskbar, and where its notification area starts. The finder only holds the lock
@@ -517,8 +558,8 @@ impl Widget {
         for (taskbar, tray) in bars {
             let existing = self.strips.iter().position(|s| s.taskbar == taskbar);
             let slot = match tray {
-                Tray::Window => find_slot(taskbar, &own, None, &self.device.label, measure),
-                Tray::At(left) => find_slot(taskbar, &own, Some(left), &self.device.label, measure),
+                Tray::Window => find_slot(taskbar, &own, None, &self.device.label, &self.shown, measure),
+                Tray::At(left) => find_slot(taskbar, &own, Some(left), &self.device.label, &self.shown, measure),
                 // A secondary taskbar whose clock UI Automation hasn't found (yet).
                 Tray::Unknown => None,
             };
@@ -672,6 +713,11 @@ impl Widget {
         if self.strips.is_empty() {
             return;
         }
+        // A part shown or hidden (from the flyout or Settings): lay the strips out again now.
+        if self.source.shown().is_some_and(|shown| shown != self.shown) {
+            self.check();
+            return;
+        }
         if let Some((levels, off)) = self.source.sample() {
             self.levels = levels;
             self.off = off;
@@ -754,7 +800,14 @@ struct Slot {
 /// TrayNotifyWnd) and of any other app's strip next to it (BatteryHub's, for one), with only the
 /// icon when the name doesn't fit before the taskbar's buttons. None on a vertical taskbar, or
 /// when even the icon doesn't fit.
-fn find_slot(taskbar: HWND, own: &[HWND], tray_left: Option<i32>, label: &str, measure: impl Fn(u32, &str) -> i32) -> Option<Slot> {
+fn find_slot(
+    taskbar: HWND,
+    own: &[HWND],
+    tray_left: Option<i32>,
+    label: &str,
+    shown: &Shown,
+    measure: impl Fn(u32, &str) -> i32,
+) -> Option<Slot> {
     unsafe {
         let mut bar = RECT::default();
         GetWindowRect(taskbar, &mut bar).ok()?;
@@ -803,10 +856,10 @@ fn find_slot(taskbar: HWND, own: &[HWND], tray_left: Option<i32>, label: &str, m
         // on the others), which a left-aligned taskbar fills from the left.
         let buttons = [w!("ReBarWindow32"), w!("WorkerW")].into_iter().filter_map(rect_of).map(|r| r.right).max().unwrap_or(bar.left) + gap;
 
-        let name = measure(dpi, label).min(Layout::px(scale, 140.0));
-        let mut layout = Layout::new(scale, height, name);
+        let name = if shown.name { measure(dpi, label).min(Layout::px(scale, 140.0)) } else { 0 };
+        let mut layout = Layout::new(scale, height, name, shown.bars);
         if right - layout.width < buttons {
-            layout = Layout::new(scale, height, 0);
+            layout = Layout::new(scale, height, 0, shown.bars);
         }
         if right - layout.width < buttons {
             return None;
@@ -987,9 +1040,11 @@ fn draw(frame: &Frame, mask: &[u8]) -> Canvas {
     let mut x = (layout.meters.0 as f32 + px(8.0)).round();
     let radius = bar / 2.0;
     for (i, &color) in colors.iter().enumerate() {
-        if i == BARS - 1 {
-            // The mic stands a little apart from the channels.
-            x += px(3.0).round();
+        if !layout.bars[i] {
+            continue;
+        }
+        if i == BARS - 1 && mic_apart(&layout.bars) {
+            x += mic_gap(layout.scale) as f32;
         }
         if frame.off[i] {
             canvas.round_rect(x, bottom - bar_h, bar, bar_h, radius, hot, 0.5);
@@ -1260,8 +1315,8 @@ fn strip_messages(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESU
 /// its own message loop, which keeps the timers going.
 fn show_menu(strip: HWND) {
     const CHOICES: [(MenuChoice, PCWSTR); 4] = [
-        (MenuChoice::QuickControls, w!("Quick controls")),
-        (MenuChoice::ChooseOutput, w!("Choose the output")),
+        (MenuChoice::Widget, w!("Outputs and volumes")),
+        (MenuChoice::QuickControls, w!("All quick controls")),
         (MenuChoice::OpenApp, w!("Open Smowaudio")),
         (MenuChoice::Hide, w!("Hide from the taskbar")),
     ];
@@ -1294,12 +1349,27 @@ mod tests {
 
     #[test]
     fn parts_are_found_by_position() {
-        let layout = Layout::new(1.25, 40, 100);
+        let all = [true; BARS];
+        let layout = Layout::new(1.25, 40, 100, all);
         assert_eq!(layout.part_at(0), Some(Part::Device));
         assert_eq!(layout.part_at(layout.device.1 - 1), Some(Part::Device));
         assert_eq!(layout.part_at(layout.meters.0), Some(Part::Meters));
         assert_eq!(layout.part_at(layout.width), None);
-        assert!(Layout::new(1.25, 40, 0).width < layout.width);
+        assert!(Layout::new(1.25, 40, 0, all).width < layout.width);
+    }
+
+    #[test]
+    fn hidden_meters_take_no_room() {
+        let mut bars = [true; BARS];
+        let all = Layout::new(1.0, 40, 0, bars);
+        bars[1] = false;
+        let fewer = Layout::new(1.0, 40, 0, bars);
+        assert_eq!(all.width - fewer.width, bar_width(1.0) + bar_gap(1.0));
+        // No meters at all: only the device's icon, and no meters part to click.
+        let none = Layout::new(1.0, 40, 0, [false; BARS]);
+        assert_eq!(none.width, none.device.1);
+        assert_eq!(none.part_at(none.width - 1), Some(Part::Device));
+        assert_eq!(none.part_at(none.width), None);
     }
 
     #[test]
@@ -1316,7 +1386,7 @@ mod tests {
 
     #[test]
     fn muted_meters_draw_no_level() {
-        let layout = Layout::new(1.0, 40, 0);
+        let layout = Layout::new(1.0, 40, 0, [true; BARS]);
         let frame = Frame { levels: [255; BARS], peaks: [255; BARS], off: [true; BARS], layout, ..Default::default() };
         let canvas = draw(&frame, &[]);
         // No pixel carries a channel colour at full strength: only the dimmed "off" bars.

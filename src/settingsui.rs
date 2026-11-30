@@ -167,7 +167,12 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
             }
             "auto_update" => c.auto_update = on,
             "taskbar_widget" => c.taskbar_widget = on,
-            _ => {}
+            // "taskbar_part:mic" and the like: what the taskbar widget shows.
+            other => {
+                if let Some(key) = other.strip_prefix("taskbar_part:") {
+                    c.taskbar_parts.set(key, on);
+                }
+            }
         });
         if name.as_str() == "auto_update" && on {
             crate::updates::install_when_idle(&handle);
@@ -1170,6 +1175,16 @@ pub fn refresh(
     window.set_delay(delay());
     window.set_launch_at_login(config.launch_at_login);
     window.set_taskbar_widget(config.taskbar_widget);
+    let parts: Vec<crate::ui::WidgetPart> = crate::config::TaskbarParts::ALL
+        .iter()
+        .map(|(key, label, tint)| crate::ui::WidgetPart {
+            key: (*key).into(),
+            label: (*label).into(),
+            on: config.taskbar_parts.get(key),
+            tint: *tint,
+        })
+        .collect();
+    window.set_taskbar_parts(ModelRc::from(Rc::new(VecModel::from(parts))));
     window.set_windows_defaults(config.set_windows_defaults);
     let errors = app.state().hotkey_errors.lock().clone();
     shortcuts(window, config, &errors);

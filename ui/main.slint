@@ -2,7 +2,7 @@
 // and the current view below it.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Px, Icon, TextButton, Glyph, Glyphs } from "common.slint";
+import { Theme, Px, Icon, TextButton, Glyph, Glyphs, WidgetPart } from "common.slint";
 import { MixerView, StripData } from "mixer.slint";
 import { EqData, EqBandData } from "eq.slint";
 import { AppsView, AppCardData, LaneData } from "apps.slint";
@@ -173,6 +173,7 @@ export component MainWindow inherits Window {
     in property <DelayData> delay;
     in property <bool> launch-at-login;
     in property <bool> taskbar-widget;
+    in property <[WidgetPart]> taskbar-parts;
     in property <bool> windows-defaults;
     in property <[ShortcutGroup]> shortcut-groups;
     in property <[ShortcutRowData]> shortcut-rows;
@@ -415,6 +416,7 @@ export component MainWindow inherits Window {
                             delay: root.delay;
                             launch-at-login: root.launch-at-login;
                             taskbar-widget: root.taskbar-widget;
+                            taskbar-parts: root.taskbar-parts;
                             windows-defaults: root.windows-defaults;
                             shortcut-groups: root.shortcut-groups;
                             shortcut-rows: root.shortcut-rows;

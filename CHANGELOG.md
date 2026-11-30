@@ -3,6 +3,11 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.11.1 — 2026-11-30
+- Clicking the taskbar widget opens its own flyout: every output one click away, the volumes of what the widget shows, and the device's own volume
+- Choose what the widget shows: the device name and each meter (Game, Chat, Media, Aux, the new Master, Mic), from its flyout or under Settings → General
+- Long descriptions in Settings no longer run under their switch
+
 ## 0.11.0 — 2026-11-30
 - New taskbar widget, next to the tray icons on every monitor's taskbar: the output device and live meters for Game, Chat, Media, Aux and the mic
 - Click the device to pick another output, or scroll over it to switch to the next one; click the meters for the quick controls, or scroll over them for the master volume. Right-click for more

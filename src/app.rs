@@ -168,8 +168,8 @@ pub fn toggle_flyout_at_tray(app: &AppHandle) {
 }
 
 /// Shows or hides the quick-controls flyout above a point (in physical pixels) on the taskbar;
-/// `outputs` opens it with the output list expanded.
-pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64, outputs: bool) {
+/// `widget` opens the taskbar widget's own.
+pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64, widget: bool) {
     // Clicking the tray icon while the flyout is open first takes focus from it, which hides it;
     // don't reopen it on that same click.
     if app.state().flyout_hidden_at.lock().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
@@ -182,7 +182,7 @@ pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64, outputs: bool) {
         area: screen.map(|((l, t, r, b), _)| (l as f64, t as f64, r as f64, b as f64)),
         scale: screen.map_or(1.0, |(_, scale)| scale),
     };
-    crate::flyout::toggle(app, anchor, outputs);
+    crate::flyout::toggle(app, anchor, widget);
 }
 
 fn cursor_position() -> (f64, f64) {

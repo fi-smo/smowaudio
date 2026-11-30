@@ -73,6 +73,70 @@ pub struct Config {
     pub auto_update: bool,
     /// The output device and live channel meters on the taskbar, left of the notification area.
     pub taskbar_widget: bool,
+    /// What the taskbar widget shows.
+    pub taskbar_parts: TaskbarParts,
+}
+
+/// What the taskbar widget shows besides the device's icon: its name, and meters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskbarParts {
+    pub name: bool,
+    pub game: bool,
+    pub chat: bool,
+    pub media: bool,
+    pub aux: bool,
+    pub master: bool,
+    pub mic: bool,
+}
+
+impl Default for TaskbarParts {
+    fn default() -> Self {
+        Self { name: true, game: true, chat: true, media: true, aux: true, master: false, mic: true }
+    }
+}
+
+impl TaskbarParts {
+    /// Every part: key, label, and its colour (`Theme.row-color` index, 5 the mic, -1 none), in
+    /// the order the widget shows them.
+    pub const ALL: [(&'static str, &'static str, i32); 7] = [
+        ("name", "Name", -1),
+        ("game", "Game", 0),
+        ("chat", "Chat", 1),
+        ("media", "Media", 2),
+        ("aux", "Aux", 3),
+        ("master", "Master", 4),
+        ("mic", "Mic", 5),
+    ];
+
+    fn field(&mut self, key: &str) -> Option<&mut bool> {
+        Some(match key {
+            "name" => &mut self.name,
+            "game" => &mut self.game,
+            "chat" => &mut self.chat,
+            "media" => &mut self.media,
+            "aux" => &mut self.aux,
+            "master" => &mut self.master,
+            "mic" => &mut self.mic,
+            _ => return None,
+        })
+    }
+
+    pub fn get(&self, key: &str) -> bool {
+        let mut parts = *self;
+        parts.field(key).is_some_and(|on| *on)
+    }
+
+    pub fn set(&mut self, key: &str, on: bool) {
+        if let Some(field) = self.field(key) {
+            *field = on;
+        }
+    }
+
+    /// Channel meters by channel index (Game, Chat, Media, Aux), then Master.
+    pub fn rows(&self) -> [bool; CHANNEL_COUNT + 1] {
+        [self.game, self.chat, self.media, self.aux, self.master]
+    }
 }
 
 /// Device ids (or "none") for the output and the mic, and whether each cable is present.
@@ -119,6 +183,7 @@ impl Default for Config {
             output_masters: BTreeMap::new(),
             auto_update: true,
             taskbar_widget: true,
+            taskbar_parts: TaskbarParts::default(),
         }
     }
 }

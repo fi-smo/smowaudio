@@ -56,6 +56,18 @@ fn main() {
         mic.virtual_mic = "CABLE-C Output".into();
         window.set_mic_data(mic);
     }
+    // Settings → General: the taskbar widget, showing all but Master.
+    window.set_taskbar_widget(true);
+    let part = |key: &str, label: &str, tint: i32| WidgetPart { key: key.into(), label: label.into(), on: key != "master", tint };
+    window.set_taskbar_parts(std::rc::Rc::new(slint::VecModel::from(vec![
+        part("name", "Name", -1),
+        part("game", "Game", 0),
+        part("chat", "Chat", 1),
+        part("media", "Media", 2),
+        part("aux", "Aux", 3),
+        part("master", "Master", 4),
+        part("mic", "Mic", 5),
+    ])).into());
     if let Some(width) = std::env::args().nth(3).and_then(|w| w.parse::<f32>().ok()) {
         window.window().set_size(slint::LogicalSize::new(width, 760.0));
     }
