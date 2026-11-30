@@ -183,15 +183,16 @@ fn update_row(app: &AppHandle, row: usize, change: impl FnOnce(&mut crate::dsp::
     notify_config_changed(app, "flyout");
 }
 
-/// Shows the flyout above `anchor`, or hides it if it's open. Call from any thread.
-pub fn toggle(app: &AppHandle, anchor: Anchor) {
+/// Shows the flyout above `anchor`, or hides it if it's open; `outputs` opens it with the output
+/// list expanded. Call from any thread.
+pub fn toggle(app: &AppHandle, anchor: Anchor, outputs: bool) {
     let app = app.clone();
     let _ = slint::invoke_from_event_loop(move || {
         let open = FLYOUT.with(|f| f.borrow().as_ref().is_some_and(|f| f.window.window().is_visible()));
         if open {
             hide();
         } else {
-            show(&app, anchor);
+            show(&app, anchor, outputs);
         }
     });
 }
@@ -206,13 +207,14 @@ pub fn hide() {
     });
 }
 
-fn show(app: &AppHandle, anchor: Anchor) {
+fn show(app: &AppHandle, anchor: Anchor, outputs: bool) {
     refresh(app);
     FLYOUT.with(|f| {
         let mut f = f.borrow_mut();
         let Some(f) = f.as_mut() else { return };
         f.window.global::<Theme>().set_dark(!crate::apps_use_light_theme());
         f.window.global::<Px>().set_scale(anchor.scale as f32);
+        f.window.set_outputs_open(outputs);
         // It comes back empty, and the renderer would only draw what changed since it was hidden.
         f.window.set_repaint(!f.window.get_repaint());
         // Place it from its layout's size before it appears, then again from the window's real

@@ -166,10 +166,14 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
                 }
             }
             "auto_update" => c.auto_update = on,
+            "taskbar_widget" => c.taskbar_widget = on,
             _ => {}
         });
         if name.as_str() == "auto_update" && on {
             crate::updates::install_when_idle(&handle);
+        }
+        if name.as_str() == "taskbar_widget" {
+            crate::taskbar::set_enabled(&handle, on);
         }
         notify_config_changed(&handle, "main-native");
         refresh_now(&handle);
@@ -1165,6 +1169,7 @@ pub fn refresh(
     window.set_health(h);
     window.set_delay(delay());
     window.set_launch_at_login(config.launch_at_login);
+    window.set_taskbar_widget(config.taskbar_widget);
     window.set_windows_defaults(config.set_windows_defaults);
     let errors = app.state().hotkey_errors.lock().clone();
     shortcuts(window, config, &errors);

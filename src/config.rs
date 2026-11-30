@@ -71,6 +71,8 @@ pub struct Config {
     pub output_masters: BTreeMap<String, OutputMaster>,
     /// Install updates without asking: right after start, or once nothing has played for a while.
     pub auto_update: bool,
+    /// The output device and live channel meters on the taskbar, left of the notification area.
+    pub taskbar_widget: bool,
 }
 
 /// Device ids (or "none") for the output and the mic, and whether each cable is present.
@@ -116,6 +118,7 @@ impl Default for Config {
             master_per_output: true,
             output_masters: BTreeMap::new(),
             auto_update: true,
+            taskbar_widget: true,
         }
     }
 }

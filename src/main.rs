@@ -9,6 +9,7 @@ mod eqedit;
 mod flyout;
 mod mainwin;
 mod settingsui;
+mod taskbar;
 /// The native (Slint) windows, compiled from ui/app.slint by build.rs.
 mod ui {
     slint::include_modules!();

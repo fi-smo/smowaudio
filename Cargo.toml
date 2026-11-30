@@ -63,6 +63,10 @@ features = [
   "Win32_Security",
   "Win32_System_Pipes",
   "Win32_System_IO",
+  # The taskbar widget: its tooltip, mouse tracking and uxtheme's dark menus.
+  "Win32_UI_Controls",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_LibraryLoader",
 ]
 
 # Neural network inference is unusably slow unoptimized, even in dev builds.

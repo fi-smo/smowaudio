@@ -112,6 +112,15 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// Runs an action as if its shortcut had been pressed and released, overlay included: for the
+/// taskbar widget's scroll wheel. Any thread.
+pub fn trigger(action: &str) {
+    if let Some(worker) = WORKER.get() {
+        let _ = worker.send((action.to_string(), true));
+        let _ = worker.send((action.to_string(), false));
+    }
+}
+
 /// How often a held shortcut repeats, or None if it doesn't. Volume glides in 1 % increments at
 /// 30 %/s, speeding up to 80 %/s over 1.5 s of holding, whatever step a single press uses.
 fn repeat_interval(action: &str, held_for: Duration) -> Option<Duration> {

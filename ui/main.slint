@@ -172,6 +172,7 @@ export component MainWindow inherits Window {
     in-out property <bool> health-expanded;
     in property <DelayData> delay;
     in property <bool> launch-at-login;
+    in property <bool> taskbar-widget;
     in property <bool> windows-defaults;
     in property <[ShortcutGroup]> shortcut-groups;
     in property <[ShortcutRowData]> shortcut-rows;
@@ -413,6 +414,7 @@ export component MainWindow inherits Window {
                             health-expanded <=> root.health-expanded;
                             delay: root.delay;
                             launch-at-login: root.launch-at-login;
+                            taskbar-widget: root.taskbar-widget;
                             windows-defaults: root.windows-defaults;
                             shortcut-groups: root.shortcut-groups;
                             shortcut-rows: root.shortcut-rows;

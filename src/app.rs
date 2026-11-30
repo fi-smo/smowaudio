@@ -95,6 +95,9 @@ pub fn run(app: AppHandle, ready: impl FnOnce() + 'static) -> Result<(), slint::
     crate::flyout::create(&app)?;
     crate::osd::prepare();
     create_tray(app);
+    if app.state().config.lock().taskbar_widget {
+        crate::taskbar::start(&app);
+    }
     // Runs as the loop starts, so anything it opens has a running loop behind it.
     slint::Timer::single_shot(Duration::ZERO, ready);
     slint::run_event_loop_until_quit()
@@ -124,7 +127,7 @@ fn create_tray(app: AppHandle) {
     }));
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
-            let _ = slint::invoke_from_event_loop(move || toggle_flyout(&app, position.x, position.y));
+            let _ = slint::invoke_from_event_loop(move || toggle_flyout(&app, position.x, position.y, false));
         }
     }));
     let tray = TrayIconBuilder::new()
@@ -161,11 +164,12 @@ pub fn toggle_flyout_at_tray(app: &AppHandle) {
         (r.position.x + size.width as f64 / 2.0, r.position.y)
     });
     let (x, y) = at_tray.unwrap_or_else(cursor_position);
-    toggle_flyout(app, x, y);
+    toggle_flyout(app, x, y, false);
 }
 
-/// Shows or hides the quick-controls flyout above a point (in physical pixels) near the tray.
-fn toggle_flyout(app: &AppHandle, x: f64, y: f64) {
+/// Shows or hides the quick-controls flyout above a point (in physical pixels) on the taskbar;
+/// `outputs` opens it with the output list expanded.
+pub fn toggle_flyout(app: &AppHandle, x: f64, y: f64, outputs: bool) {
     // Clicking the tray icon while the flyout is open first takes focus from it, which hides it;
     // don't reopen it on that same click.
     if app.state().flyout_hidden_at.lock().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
@@ -178,7 +182,7 @@ fn toggle_flyout(app: &AppHandle, x: f64, y: f64) {
         area: screen.map(|((l, t, r, b), _)| (l as f64, t as f64, r as f64, b as f64)),
         scale: screen.map_or(1.0, |(_, scale)| scale),
     };
-    crate::flyout::toggle(app, anchor);
+    crate::flyout::toggle(app, anchor, outputs);
 }
 
 fn cursor_position() -> (f64, f64) {

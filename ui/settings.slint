@@ -413,6 +413,7 @@ export component SettingsView inherits VerticalLayout {
     in property <DelayData> delay;
     // General.
     in property <bool> launch-at-login;
+    in property <bool> taskbar-widget;
     in property <bool> windows-defaults;
     // Shortcuts.
     in property <[ShortcutGroup]> shortcut-groups;
@@ -605,6 +606,12 @@ export component SettingsView inherits VerticalLayout {
             help: "Starts Smowaudio in the tray when you sign in.";
             fit: true;
             Switch { checked: root.launch-at-login; label: "Launch at Windows sign-in"; toggled(v) => { root.launch(v); } }
+        }
+        SettingRow {
+            label: "Taskbar widget";
+            help: "The output device and live meters for every channel and the mic, next to the tray icons. Click for quick controls; scroll over the device to switch outputs, over the meters for the master volume.";
+            fit: true;
+            Switch { checked: root.taskbar-widget; label: "Taskbar widget"; toggled(v) => { root.preference("taskbar_widget", v); } }
         }
         Rectangle {
             height: defaults-col.preferred-height + 24px;

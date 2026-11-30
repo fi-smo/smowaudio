@@ -70,6 +70,19 @@ pub fn friendly_name(device: &IMMDevice) -> Result<String> {
     }
 }
 
+/// Whether the device is worn (headphones, a headset, earbuds) rather than speakers, from the
+/// form factor its driver reports.
+pub fn is_worn(id: &str) -> Result<bool> {
+    use windows::Win32::Media::Audio::{Handset, Headphones, Headset, PKEY_AudioEndpoint_FormFactor};
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
+    unsafe {
+        let store = by_id(id)?.OpenPropertyStore(STGM_READ)?;
+        let value = store.GetValue(&PKEY_AudioEndpoint_FormFactor)?;
+        let form = PropVariantToUInt32(&value)?;
+        Ok([Headphones.0, Headset.0, Handset.0].contains(&(form as i32)))
+    }
+}
+
 fn hardware_part(name: &str) -> String {
     match (name.rfind('('), name.rfind(')')) {
         (Some(open), Some(close)) if close > open => name[open + 1..close].to_string(),
