@@ -3,7 +3,7 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
-## 0.11.1 — 2026-11-30
+## 0.11.1 — 2026-12-01
 - Every part of the taskbar widget is its own widget: click it for a small flyout of its own, right above it. The device lists every output (one click switches) and its own volume; Game, Chat, Media and Aux show their volume and the apps playing on them; Master its volume and the device's; the mic its level, Mute and Listen
 - Scroll over a meter to change that channel's volume (over the mic: its gain); each part's tooltip says what it is
 - Choose under Settings → General what the widget shows (the device name and each meter: Game, Chat, Media, Aux, the new Master, Mic) and on which monitors (every one, only the main one, or only the others)
