@@ -83,10 +83,71 @@ pub fn is_worn(id: &str) -> Result<bool> {
     }
 }
 
+/// Splits Windows' "Speakers (Realtek(R) Audio)" into the device's own name, which the user can
+/// change in Windows' Sound settings, and the hardware in the trailing parentheses, which can
+/// hold parentheses of its own. A name without them is all name, with no hardware.
+pub fn split_name(full: &str) -> (&str, &str) {
+    let trimmed = full.trim();
+    if let Some(inner_end) = trimmed.strip_suffix(')').map(str::len) {
+        let mut depth = 0;
+        for (i, c) in trimmed.char_indices().rev() {
+            match c {
+                ')' => depth += 1,
+                '(' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return (trimmed[..i].trim(), trimmed[i + 1..inner_end].trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (trimmed, "")
+}
+
+/// The hardware without Windows' numbering of duplicates: "5- soundcore Select 4 Go".
+fn hardware_label(hardware: &str) -> &str {
+    match hardware.split_once("- ") {
+        Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => rest.trim(),
+        _ => hardware,
+    }
+}
+
+/// What the app calls a device: its name in Windows ("Speakers", or whatever the user renamed it
+/// to there), or the hardware when that name is empty.
+pub fn label(full: &str) -> String {
+    match split_name(full) {
+        ("", "") => full.trim().to_string(),
+        ("", hardware) => hardware_label(hardware).to_string(),
+        (name, _) => name.to_string(),
+    }
+}
+
+/// Labels for a list of devices, with the hardware added where two share a name, so two
+/// "Speakers" become "Speakers (Realtek(R) Audio)" and "Speakers (soundcore Select 4 Go)".
+pub fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<&str> = names.into_iter().collect();
+    let short: Vec<String> = names.iter().map(|n| label(n)).collect();
+    names
+        .iter()
+        .zip(&short)
+        .map(|(full, l)| {
+            let shared = short.iter().filter(|o| o.eq_ignore_ascii_case(l)).count() > 1;
+            match split_name(full) {
+                (name, hardware) if shared && !name.is_empty() && !hardware.is_empty() => {
+                    format!("{l} ({})", hardware_label(hardware))
+                }
+                _ => l.clone(),
+            }
+        })
+        .collect()
+}
+
 fn hardware_part(name: &str) -> String {
-    match (name.rfind('('), name.rfind(')')) {
-        (Some(open), Some(close)) if close > open => name[open + 1..close].to_string(),
-        _ => name.to_string(),
+    match split_name(name) {
+        (_, "") => name.to_string(),
+        (_, hardware) => hardware.to_string(),
     }
 }
 
@@ -131,4 +192,34 @@ pub fn resolve_physical(flow: Flow, configured: Option<&str>, preferred: Option<
         .or_else(|| devices.iter().find(|d| !d.is_virtual()))
         .context("no physical audio device available")?;
     by_id(&pick.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_split_into_the_windows_name_and_the_hardware() {
+        assert_eq!(split_name("Speakers (Realtek(R) Audio)"), ("Speakers", "Realtek(R) Audio"));
+        assert_eq!(split_name("Desk (left) (Realtek(R) Audio)"), ("Desk (left)", "Realtek(R) Audio"));
+        assert_eq!(split_name("Speakers (5- soundcore Select 4 Go )"), ("Speakers", "5- soundcore Select 4 Go"));
+        assert_eq!(split_name("Speakers"), ("Speakers", ""));
+        assert_eq!(hardware_part("CABLE-A Input (VB-Audio Cable A)"), "VB-Audio Cable A");
+        assert_eq!(hardware_part("Speakers (Realtek(R) Audio)"), "Realtek(R) Audio");
+    }
+
+    #[test]
+    fn devices_go_by_the_name_they_have_in_windows() {
+        assert_eq!(label("Speakers (Realtek(R) Audio)"), "Speakers");
+        assert_eq!(label("Apple DAC (USB-C to 3.5mm Headphone Jack Adapter)"), "Apple DAC");
+        assert_eq!(label("Desk (left) (Realtek(R) Audio)"), "Desk (left)");
+        assert_eq!(label("(5- soundcore Select 4 Go )"), "soundcore Select 4 Go");
+        assert_eq!(label("Speakers"), "Speakers");
+    }
+
+    #[test]
+    fn devices_sharing_a_name_add_their_hardware() {
+        let names = ["Speakers (Realtek(R) Audio)", "Speakers (5- soundcore Select 4 Go )", "Apple DAC (USB-C Adapter)"];
+        assert_eq!(labels(names), ["Speakers (Realtek(R) Audio)", "Speakers (soundcore Select 4 Go)", "Apple DAC"]);
+    }
 }

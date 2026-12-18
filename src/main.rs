@@ -652,6 +652,24 @@ fn watch_devices(app: AppHandle) {
                     refresh_tray(&app);
                 });
             },
+            || {
+                // A device renamed in Windows' Sound settings: show its new name everywhere.
+                let state = app.state();
+                let playing = state.playing_output.lock().clone();
+                let name = playing.and_then(|id| device::by_id(&id).and_then(|d| device::friendly_name(&d)).ok());
+                let changed = {
+                    let mut current = state.playing_output_name.lock();
+                    let changed = name.is_some() && *current != name;
+                    if changed {
+                        *current = name;
+                    }
+                    changed
+                };
+                if changed {
+                    append_log("the output device was renamed in Windows");
+                }
+                notify_config_changed(&app, "devices");
+            },
         );
         if let Err(e) = result {
             append_log(&format!("device change notifications unavailable: {e:#}"));

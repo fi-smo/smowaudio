@@ -19,7 +19,7 @@ use widget::{Action, Device, MenuChoice, Part, Shown, Source, Taskbars, BARS};
 use crate::app::AppHandle;
 use crate::config::{TaskbarMonitors, TaskbarParts, CHANNEL_COUNT, CHANNEL_NAMES};
 use crate::dsp::chain::ChannelSettings;
-use crate::flyout::{meter_fraction, short_name};
+use crate::flyout::meter_fraction;
 
 /// Puts the widget on the taskbar (or keeps it there). Any thread.
 pub fn start(app: &AppHandle) {
@@ -116,7 +116,7 @@ impl Source for AppSource {
         let name = name.unwrap_or_default();
         // Reading the form factor is a quick property lookup, and only happens when the device changes.
         let worn = id.as_deref().and_then(|id| crate::audio::device::is_worn(id).ok()).unwrap_or_else(|| worn_by_name(&name));
-        Some(Device { label: if name.is_empty() { "No output".into() } else { short_name(&name) }, worn })
+        Some(Device { label: if name.is_empty() { "No output".into() } else { crate::audio::device::label(&name) }, worn })
     }
 
     fn tip(&mut self, part: Part) -> Option<String> {

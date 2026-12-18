@@ -354,17 +354,21 @@ pub(crate) fn output_choices(config: &crate::config::Config) -> (String, Vec<Dev
     let render = device::list(Flow::Render).unwrap_or_default();
     let physical: Vec<_> = render.iter().filter(|d| !d.is_virtual()).collect();
     let current = config.output_device.as_deref();
-    let selected = physical.iter().find(|d| Some(d.id.as_str()) == current);
-    let label = selected.map_or("Automatic".into(), |d| short_name(&d.name));
+    let labels = device::labels(physical.iter().map(|d| d.name.as_str()));
+    let label = physical
+        .iter()
+        .zip(&labels)
+        .find(|(d, _)| Some(d.id.as_str()) == current)
+        .map_or("Automatic".into(), |(_, l)| l.clone());
     let mut list = vec![Device {
         id: "".into(),
         label: "Automatic".into(),
         title: "Your usual default headphones or speakers".into(),
         selected: current.is_none(),
     }];
-    list.extend(physical.iter().map(|d| Device {
+    list.extend(physical.iter().zip(&labels).map(|(d, l)| Device {
         id: d.id.as_str().into(),
-        label: short_name(&d.name).into(),
+        label: l.as_str().into(),
         title: d.name.as_str().into(),
         selected: Some(d.id.as_str()) == current,
     }));
@@ -382,7 +386,7 @@ pub(crate) fn mic_summary(config: &crate::config::Config, mic_state: Option<&str
             let active = device::resolve_physical(Flow::Capture, config.mic_device.as_deref(), config.previous_default(Flow::Capture).as_deref())
                 .ok()
                 .and_then(|d| device::friendly_name(&d).ok());
-            let name = active.as_deref().map_or("Automatic".to_string(), short_name);
+            let name = active.as_deref().map_or("Automatic".to_string(), device::label);
             format!("{} · {name}", if config.mic.muted { "Muted" } else { "Live" })
         }
         Some(_) if off => "Off · not connected".to_string(),
@@ -396,7 +400,7 @@ pub(crate) fn mic_summary(config: &crate::config::Config, mic_state: Option<&str
 fn refresh_device(app: &AppHandle) {
     let state = app.state();
     let device = state.device_volume();
-    let name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| short_name(&n)).unwrap_or_default();
+    let name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| device::label(&n)).unwrap_or_default();
     FLYOUT.with(|f| {
         let f = f.borrow();
         let Some(f) = f.as_ref() else { return };
@@ -461,34 +465,4 @@ pub(crate) fn meter_fraction(db: f32) -> f32 {
 
 pub(crate) fn device_missing(reason: &str) -> bool {
     reason.to_lowercase().contains("no physical audio device")
-}
-
-/// "Speakers (5- soundcore Select 4 Go )" -> "soundcore Select 4 Go", like the main window.
-pub(crate) fn short_name(name: &str) -> String {
-    let trimmed = name.trim_end();
-    if let (Some(open), true) = (trimmed.find('('), trimmed.ends_with(')')) {
-        let inner = trimmed[open + 1..trimmed.len() - 1].trim();
-        // Drop Windows' "5- " numbering of duplicate devices.
-        let inner = match inner.split_once("- ") {
-            Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => rest.trim(),
-            _ => inner,
-        };
-        if !inner.is_empty() {
-            return inner.to_string();
-        }
-        return trimmed[..open].trim().to_string();
-    }
-    trimmed.to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn device_names_are_shortened_like_the_main_window() {
-        assert_eq!(short_name("Speakers (5- soundcore Select 4 Go )"), "soundcore Select 4 Go");
-        assert_eq!(short_name("Headphones (Arctis Nova Pro Wireless)"), "Arctis Nova Pro Wireless");
-        assert_eq!(short_name("Speakers"), "Speakers");
-    }
 }

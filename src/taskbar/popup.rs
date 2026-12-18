@@ -14,7 +14,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use crate::app::AppHandle;
 use crate::audio;
 use crate::config::{CHANNEL_COUNT, CHANNEL_NAMES};
-use crate::flyout::{meter_fraction, mic_summary, output_choices, place, short_name, update_row, Anchor};
+use crate::flyout::{meter_fraction, mic_summary, output_choices, place, update_row, Anchor};
 use crate::ui::{Device, PartApp, PartWindow, Px, Row, Theme};
 
 /// Width in logical pixels (ui/part.slint); the height follows the content.
@@ -231,7 +231,7 @@ fn refresh(app: &AppHandle) {
         _ => None,
     };
     let device = state.device_volume();
-    let device_name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| short_name(&n)).unwrap_or_default();
+    let device_name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| crate::audio::device::label(&n)).unwrap_or_default();
 
     POPUP.with(|p| {
         let mut p = p.borrow_mut();

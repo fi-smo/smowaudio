@@ -339,18 +339,6 @@ fn toggle(group: &'static str, tape: &str, label: &str, on: bool) -> Osd {
     }
 }
 
-/// "Speakers (5- soundcore Select 4 Go )" -> "soundcore Select 4 Go", like the UI shows it.
-fn device_label(name: &str) -> String {
-    let inner = name.strip_suffix(')').and_then(|rest| rest.split_once(" (")).map(|(_, inner)| inner);
-    let Some(inner) = inner else { return name.to_string() };
-    let digits = inner.len() - inner.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let inner = if digits > 0 { inner[digits..].strip_prefix('-').unwrap_or(&inner[digits..]) } else { inner };
-    match inner.trim() {
-        "" => name.to_string(),
-        label => label.to_string(),
-    }
-}
-
 /// Two decimals, so repeated steps land on 55 % rather than 54.999 %.
 fn round_volume(v: f32) -> f32 {
     (v * 100.0).round() / 100.0
@@ -382,7 +370,7 @@ fn device_volume(state: &AppState, op: &str, fine: bool) -> Option<Osd> {
         }
         step *= 2.0;
     }
-    let name = state.playing_output_name.lock().clone().map(|n| device_label(&n)).unwrap_or_default();
+    let name = state.playing_output_name.lock().clone().map(|n| device::label(&n)).unwrap_or_default();
     Some(Osd {
         group: "output",
         tape: "Device".into(),
@@ -413,12 +401,13 @@ fn cycle_output(state: &AppState, direction: isize) -> Option<Osd> {
         None => 0,
     };
     let device = &physical[next];
+    let name = device::labels(physical.iter().map(|d| d.name.as_str())).swap_remove(next);
     state.set_output(Some(device.id.clone()));
     Some(Osd {
         group: "output",
         tape: "Output".into(),
         label: String::new(),
-        value: device_label(&device.name),
+        value: name,
         level: None,
         unity: None,
         dim: false,
@@ -427,7 +416,6 @@ fn cycle_output(state: &AppState, direction: isize) -> Option<Osd> {
 
 #[cfg(test)]
 mod tests {
-    use super::device_label;
     use std::str::FromStr;
 
     #[test]
@@ -439,13 +427,5 @@ mod tests {
         ] {
             assert!(global_hotkey::hotkey::HotKey::from_str(keys).is_ok(), "{keys}");
         }
-    }
-
-    #[test]
-    fn device_label_shows_the_device_not_the_endpoint_type() {
-        assert_eq!(device_label("Speakers (5- soundcore Select 4 Go )"), "soundcore Select 4 Go");
-        assert_eq!(device_label("Headphones (Arctis Nova Pro Wireless)"), "Arctis Nova Pro Wireless");
-        assert_eq!(device_label("CABLE-A Input (VB-Audio Cable A)"), "VB-Audio Cable A");
-        assert_eq!(device_label("Plain name"), "Plain name");
     }
 }

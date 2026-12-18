@@ -10,7 +10,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::audio::device::{self, DeviceInfo, Flow};
 use crate::config::{Config, CHANNEL_COUNT, CHANNEL_NAMES};
-use crate::flyout::{device_missing, meter_fraction, short_name};
+use crate::flyout::{device_missing, meter_fraction};
 use crate::ui::{AppCardData, AppIcon, ChainTab, LaneData, MainWindow, MicData, Px, StripData, Theme};
 use crate::app::AppHandle;
 use crate::{audio, notify_config_changed};
@@ -601,7 +601,7 @@ fn refresh(app: &AppHandle) {
         }
 
         // Master.
-        let output = active_output.as_deref().map(short_name).unwrap_or_else(|| "Automatic".into());
+        let output = active_output.as_deref().map(device::label).unwrap_or_else(|| "Automatic".into());
         let mut master = w.get_master();
         master.name = "Master".into();
         master.sub = "Output".into();
@@ -629,7 +629,7 @@ fn refresh(app: &AppHandle) {
         let mut mic = w.get_mic();
         mic.name = "Mic".into();
         mic.sub = cable_label(&devices, &config.mic_sink).into();
-        mic.note = active_mic.as_deref().map(short_name).unwrap_or_else(|| "No microphone".into()).into();
+        mic.note = active_mic.as_deref().map(device::label).unwrap_or_else(|| "No microphone".into()).into();
         mic.kind = CHANNEL_COUNT as i32 + 1;
         mic.volume = 10f32.powf(mic_cfg.gain_db / 20.0).clamp(0.0, MAX_VOLUME);
         mic.muted = mic_cfg.muted;
@@ -643,7 +643,7 @@ fn refresh(app: &AppHandle) {
         let mut md = w.get_mic_data();
         md.muted = mic_cfg.muted;
         md.listen = mic_cfg.monitor;
-        md.route_from = active_mic.as_deref().map(short_name).unwrap_or_default().into();
+        md.route_from = active_mic.as_deref().map(device::label).unwrap_or_default().into();
         md.route_auto = config.mic_device.is_none();
         md.route_to = virtual_mic.clone().unwrap_or_default().into();
         md.input_text = match &active_mic {
@@ -1045,7 +1045,7 @@ fn wire_mic(window: &MainWindow, app: &AppHandle) {
 fn refresh_device(app: &AppHandle) {
     let state = app.state();
     let device = state.device_volume();
-    let name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| short_name(&n)).unwrap_or_default();
+    let name = device.as_ref().and(state.playing_output_name.lock().clone()).map(|n| device::label(&n)).unwrap_or_default();
     MAIN.with(|m| {
         let m = m.borrow();
         let Some(m) = m.as_ref() else { return };
