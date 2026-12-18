@@ -3,6 +3,10 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.11.2 — 2026-12-18
+- Devices go by the name you gave them in Windows' Sound settings ("Speakers" rather than "Realtek(R) Audio"): on the taskbar widget, in the flyouts, the mixer and the shortcut overlay. Where two devices share a name, their hardware is added
+- Renaming a device in Windows shows in Smowaudio straight away
+
 ## 0.11.1 — 2026-12-01
 - Every part of the taskbar widget is its own widget: click it for a small flyout of its own, right above it. The device lists every output (one click switches) and its own volume; Game, Chat, Media and Aux show their volume and the apps playing on them; Master its volume and the device's; the mic its level, Mute and Listen
 - Scroll over a meter to change that channel's volume (over the mic: its gain); each part's tooltip says what it is
