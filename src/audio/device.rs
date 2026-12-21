@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use windows::core::PCWSTR;
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     DEVICE_STATE_ACTIVE,
@@ -34,6 +34,8 @@ pub struct DeviceInfo {
     /// Hardware description in the trailing parentheses, e.g. "VB-Audio Cable A".
     /// Survives the user renaming the endpoint, so it is used to pair cable sides.
     pub hardware: String,
+    /// A Bluetooth headset's Hands-Free (call) endpoint, see [`is_hands_free`].
+    pub hands_free: bool,
 }
 
 /// Hardware names of virtual audio drivers that must never be used as "physical" devices.
@@ -43,6 +45,12 @@ const VIRTUAL_HARDWARE: &[&str] = &["VB-Audio", "SteelSeries Sonar", "Elgato Vir
 impl DeviceInfo {
     pub fn is_virtual(&self) -> bool {
         VIRTUAL_HARDWARE.iter().any(|v| self.hardware.contains(v))
+    }
+
+    /// Whether Smowaudio may pick the device on its own: not virtual, and not a Bluetooth
+    /// headset's Hands-Free side, which would silence the headphones (see [`is_hands_free`]).
+    fn automatic_ok(&self) -> bool {
+        !self.is_virtual() && !self.hands_free
     }
 }
 
@@ -59,15 +67,27 @@ pub fn device_id(device: &IMMDevice) -> Result<String> {
     }
 }
 
-pub fn friendly_name(device: &IMMDevice) -> Result<String> {
+fn string_property(device: &IMMDevice, key: &windows::Win32::Foundation::PROPERTYKEY) -> Result<String> {
     unsafe {
         let store = device.OpenPropertyStore(STGM_READ)?;
-        let value = store.GetValue(&PKEY_Device_FriendlyName)?;
+        let value = store.GetValue(key)?;
         let raw = PropVariantToStringAlloc(&value)?;
-        let name = raw.to_string();
+        let text = raw.to_string();
         CoTaskMemFree(Some(raw.0 as *const _));
-        Ok(name?)
+        Ok(text?)
     }
+}
+
+pub fn friendly_name(device: &IMMDevice) -> Result<String> {
+    string_property(device, &PKEY_Device_FriendlyName)
+}
+
+/// Whether the device is a Bluetooth headset's Hands-Free (call) side: "Headset (OnePlus Buds)"
+/// for recording, "Headset (OnePlus Buds Hands-Free)" for playback. Opening either switches the
+/// headset into its call profile, which silences its music side ("Headphones (OnePlus Buds)")
+/// for as long as it stays open, and leaves only low-quality mono sound.
+fn is_hands_free(device: &IMMDevice) -> bool {
+    string_property(device, &PKEY_Device_EnumeratorName).is_ok_and(|e| e.eq_ignore_ascii_case("BTHHFENUM"))
 }
 
 /// Whether the device is worn (headphones, a headset, earbuds) rather than speakers, from the
@@ -166,6 +186,7 @@ pub fn list(flow: Flow) -> Result<Vec<DeviceInfo>> {
         out.push(DeviceInfo {
             is_default: default_id.as_deref() == Some(id.as_str()),
             hardware: hardware_part(&name),
+            hands_free: is_hands_free(&device),
             id,
             name,
             flow,
@@ -183,13 +204,15 @@ pub fn by_id(id: &str) -> Result<IMMDevice> {
 /// `preferred` (their own Windows default from before Smowaudio made the cables default) if
 /// it's connected and physical; the current Windows default if physical; any physical device.
 /// Never a virtual device: a cable would feed back into itself, another mixer's device may be dead.
+/// Never on its own a Bluetooth headset's Hands-Free side: with no other microphone connected,
+/// recording from earbuds' call mic would silence the music they play (the user can still pick it).
 pub fn resolve_physical(flow: Flow, configured: Option<&str>, preferred: Option<&str>) -> Result<IMMDevice> {
     let devices = list(flow)?;
     let active = |id: Option<&str>| id.and_then(|id| devices.iter().find(|d| d.id == id));
     let pick = active(configured)
-        .or_else(|| active(preferred).filter(|d| !d.is_virtual()))
-        .or_else(|| devices.iter().find(|d| d.is_default && !d.is_virtual()))
-        .or_else(|| devices.iter().find(|d| !d.is_virtual()))
+        .or_else(|| active(preferred).filter(|d| d.automatic_ok()))
+        .or_else(|| devices.iter().find(|d| d.is_default && d.automatic_ok()))
+        .or_else(|| devices.iter().find(|d| d.automatic_ok()))
         .context("no physical audio device available")?;
     by_id(&pick.id)
 }
@@ -206,6 +229,17 @@ mod tests {
         assert_eq!(split_name("Speakers"), ("Speakers", ""));
         assert_eq!(hardware_part("CABLE-A Input (VB-Audio Cable A)"), "VB-Audio Cable A");
         assert_eq!(hardware_part("Speakers (Realtek(R) Audio)"), "Realtek(R) Audio");
+    }
+
+    #[test]
+    #[ignore = "lists the real devices"]
+    fn finds_bluetooth_hands_free_devices() {
+        let _com = crate::audio::ComGuard::new();
+        for flow in [Flow::Render, Flow::Capture] {
+            for d in list(flow).unwrap() {
+                println!("{flow:?} hands_free={} {}", d.hands_free, d.name);
+            }
+        }
     }
 
     #[test]
