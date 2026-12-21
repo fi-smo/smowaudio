@@ -3,6 +3,9 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.11.3 — 2026-12-21
+- Bluetooth earbuds and headsets play sound again when no other microphone is connected: with the mic on Automatic, Smowaudio no longer records from their call microphone, which silenced their music. You can still pick it yourself under Mic
+
 ## 0.11.2 — 2026-12-18
 - Devices go by the name you gave them in Windows' Sound settings ("Speakers" rather than "Realtek(R) Audio"): on the taskbar widget, in the flyouts, the mixer and the shortcut overlay. Where two devices share a name, their hardware is added
 - Renaming a device in Windows shows in Smowaudio straight away
