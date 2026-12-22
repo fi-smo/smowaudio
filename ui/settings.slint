@@ -437,6 +437,7 @@ export component SettingsView inherits VerticalLayout {
     callback launch(bool);
     callback defaults(bool);
     callback open-log;
+    callback open-extension;
     callback shortcut-group-changed(string);
     callback record(string);
     callback clear-shortcut(string);
@@ -614,8 +615,10 @@ export component SettingsView inherits VerticalLayout {
         }
         SettingRow {
             label: "Video sync in the browser";
-            help: "Lets the Smowaudio Video Sync extension delay YouTube's picture by as much as the sound is late, Bluetooth headphones on BlueCaster included.";
+            help: "Lets the Smowaudio Video Sync extension delay YouTube's picture by as much as the sound is late, Bluetooth headphones on BlueCaster included." + (root.video-sync ? " To add it to Chrome, Brave or Edge: open the browser's extensions page, turn on Developer mode, click Load unpacked and pick the extension's folder." : "");
             fit: true;
+            if root.video-sync: TextButton { text: "Open folder"; clicked => { root.open-extension(); } }
+            if root.video-sync: Rectangle { width: 12px; }
             Switch { checked: root.video-sync; label: "Video sync in the browser"; toggled(v) => { root.preference("video_sync", v); } }
         }
         SettingRow {

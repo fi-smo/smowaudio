@@ -234,6 +234,9 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
             });
         });
     });
+    window.on_open_extension(|| {
+        let _ = std::process::Command::new("explorer.exe").arg(crate::videosync::extension_dir()).spawn();
+    });
     window.on_open_log(|| {
         if let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Smowaudio")) {
             let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();

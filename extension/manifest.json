@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Smowaudio Video Sync",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Delays YouTube's picture to match the sound's real delay, which Smowaudio measures: Bluetooth headphones stay in sync by themselves.",
   "minimum_chrome_version": "116",
   "permissions": ["storage"],

@@ -3,6 +3,10 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.12.0 — 2026-12-22
+- Videos on YouTube stay in sync with the sound: the new Smowaudio Video Sync extension for Chrome, Brave and Edge shows the picture as late as the sound comes out, and follows along by itself when you change outputs. With Bluetooth headphones on BlueCaster it counts their delay too, often 200 ms or more
+- Turn it on under Settings → General → Video sync in the browser, which also opens the extension's folder and says how to add it. It's off by default. Picture-in-picture isn't delayed, and headphones on Windows' own Bluetooth aren't counted yet
+
 ## 0.11.4 — 2026-12-22
 - A virtual cable that no channel uses, such as VB-Audio's Hi-Fi Cable, can now be picked as the output, with its own volume and EQ like any other device. Use it for apps that take the sound from a cable, such as BlueCaster, which sends it to Bluetooth headphones over LDAC or LHDC
 

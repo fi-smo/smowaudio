@@ -192,6 +192,7 @@ export component MainWindow inherits Window {
     callback launch(bool);
     callback defaults(bool);
     callback open-log;
+    callback open-extension;
     callback shortcut-group-changed(string);
     callback record(string);
     callback clear-shortcut(string);
@@ -439,6 +440,7 @@ export component MainWindow inherits Window {
                             launch(v) => { root.launch(v); }
                             defaults(v) => { root.defaults(v); }
                             open-log => { root.open-log(); }
+                            open-extension => { root.open-extension(); }
                             shortcut-group-changed(g) => { root.shortcut-group-changed(g); }
                             record(a) => { root.record(a); }
                             clear-shortcut(a) => { root.clear-shortcut(a); }

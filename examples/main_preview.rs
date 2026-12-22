@@ -58,6 +58,7 @@ fn main() {
     }
     // Settings → General: the taskbar widget, showing all but Master.
     window.set_taskbar_widget(true);
+    window.set_video_sync(true);
     let part = |key: &str, label: &str, tint: i32| WidgetPart { key: key.into(), label: label.into(), on: key != "master", tint };
     window.set_taskbar_parts(std::rc::Rc::new(slint::VecModel::from(vec![
         part("name", "Name", -1),

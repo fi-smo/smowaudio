@@ -162,6 +162,10 @@ Section Install
   Call CloseApp
   SetOutPath $INSTDIR
   File "/oname=${BINARY}" "${EXE}"
+  ; For the browser's "Load unpacked" (Settings -> General -> Video sync in the browser).
+  SetOutPath "$INSTDIR\browser-extension"
+  File "..\extension\*.*"
+  SetOutPath $INSTDIR
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKCU "${PRODUCTKEY}" "" $INSTDIR
@@ -216,6 +220,8 @@ Section Uninstall
   Call un.CloseApp
   Delete "$INSTDIR\${BINARY}"
   Delete "$INSTDIR\uninstall.exe"
+  Delete "$INSTDIR\browser-extension\*.*"
+  RMDir "$INSTDIR\browser-extension"
   RMDir "$INSTDIR"
 
   ${If} $UpdateMode <> 1

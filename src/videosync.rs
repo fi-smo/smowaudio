@@ -10,6 +10,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::windows::fs::OpenOptionsExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,14 @@ const BLUECASTER_MS: f64 = 20.0;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SERVING: AtomicBool = AtomicBool::new(false);
+
+/// The extension's files, for the browser's "Load unpacked": the installer puts them next to the exe.
+pub fn extension_dir() -> PathBuf {
+    if cfg!(debug_assertions) {
+        return concat!(env!("CARGO_MANIFEST_DIR"), r"\extension").replace('/', r"\").into();
+    }
+    std::env::current_exe().unwrap_or_default().with_file_name("browser-extension")
+}
 
 /// Starts or stops answering the extension.
 pub fn set_enabled(app: &AppHandle, on: bool) {

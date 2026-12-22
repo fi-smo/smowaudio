@@ -14,6 +14,8 @@ A lightweight replacement for SteelSeries Sonar / Elgato Wave Link / Voicemeeter
   output device). Nothing is bound by default. A small overlay in the top-right corner confirms each change.
 - **Mic test:** record 5 seconds in the Mic tab and play it back filtered or untouched.
 - **A master for each device:** headphones and speakers each keep their own master volume and EQ.
+- **Video sync:** a [browser extension](extension/README.md) delays YouTube's picture to match the sound, Bluetooth headphones on
+  BlueCaster included.
 - **Updates:** installed automatically while nothing is playing (or with one click), with a changelog in Settings.
 - **Light:** every window is drawn natively with [Slint](https://slint.dev), no browser engine. The audio engine starts
   before the UI; launched at sign-in, Smowaudio sits in the tray.
@@ -88,6 +90,7 @@ src/
   flyout.rs          tray flyout
   osd.rs             top-right overlay shown by shortcuts
   hotkeys.rs         global keyboard shortcuts
+  videosync.rs       tells the browser extension how late the sound is
   updates.rs         update checks, signed installer download
   icons.rs           app icons for the Apps tab
   engine.rs          supervised audio threads, settings hand-off, meters
@@ -98,6 +101,7 @@ src/
   audio/routing.rs   per-app output device (AudioPolicyConfig) and session listing
   dsp/               EQ (biquads), gate, compressor, DeepFilterNet wrapper, chains
 ui/                  the windows in Slint (main, mixer, apps, mic, settings, flyout, osd)
+extension/           Smowaudio Video Sync, the browser extension
 windows/             the exe's icon, version and manifest
 vendor/DeepFilterNet official libDF + DFN3 model with a small port to current tract (see VENDORED.md)
 ```

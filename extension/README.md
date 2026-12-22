@@ -6,8 +6,9 @@ Browsers delay the picture by what the output device reports. Playing through Sm
 so the picture runs ahead by Smowaudio's own delay (~70 ms) and, with BlueCaster, by the Bluetooth headphones' 100–300 ms.
 Smowaudio knows both: it adds them up and tells the extension, which shows each frame that much later.
 
-1. In Smowaudio turn on **Settings → General → Video sync in the browser**.
-2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked** and pick this folder.
+1. In Smowaudio turn on **Settings → General → Video sync in the browser**, then click **Open folder** there.
+2. Open `brave://extensions` (or `chrome://extensions`), turn on **Developer mode**, click **Load unpacked** and pick that
+   folder (`%LOCALAPPDATA%\Smowaudio\browser-extension`).
 3. Reload the YouTube tabs that were already open.
 
 The extension's button shows the delay and what it's made of, turns it off, and fine-tunes it by ±200 ms. Delays under
