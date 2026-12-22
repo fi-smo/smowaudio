@@ -3,6 +3,9 @@
 Every release needs a section here: the release build takes its notes from it, and the app shows
 them under Settings → Updates.
 
+## 0.11.4 — 2026-12-22
+- A virtual cable that no channel uses, such as VB-Audio's Hi-Fi Cable, can now be picked as the output, with its own volume and EQ like any other device. Use it for apps that take the sound from a cable, such as BlueCaster, which sends it to Bluetooth headphones over LDAC or LHDC
+
 ## 0.11.3 — 2026-12-21
 - Bluetooth earbuds and headsets play sound again when no other microphone is connected: with the mic on Automatic, Smowaudio no longer records from their call microphone, which silenced their music. You can still pick it yourself under Mic
 
