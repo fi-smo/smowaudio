@@ -42,6 +42,8 @@ A lightweight replacement for SteelSeries Sonar / Elgato Wave Link / Voicemeeter
 3. Like Sonar, Smowaudio makes Game the Windows default output, Chat the communications output and the Virtual Mic
    the default recording device (Settings → "Set Windows default devices"; turning it off restores your own).
    Pick your headphones in the tray flyout or in Settings, not as the Windows default.
+   A virtual cable that no channel uses (e.g. VB-Audio's Hi-Fi Cable) is listed there too, for an app that takes
+   the mix from it, such as BlueCaster sending it to Bluetooth headphones over LDAC or LHDC.
 4. In Discord/OBS/etc. pick the Virtual Mic (**CABLE-C Output**) as the microphone, and turn off their own noise
    suppression (Krisp, echo cancellation, auto gain) so the audio isn't processed twice.
 5. Quit Sonar and Wave Link (or disable their startup). They grab default devices and will fight over routing.

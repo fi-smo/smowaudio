@@ -349,13 +349,13 @@ fn refresh(app: &AppHandle) {
 }
 
 /// The output picker's label (the chosen device, or Automatic), and its choices: Automatic, then
-/// the physical devices.
+/// the physical devices and any free cable (see `Config::output_devices`).
 pub(crate) fn output_choices(config: &crate::config::Config) -> (String, Vec<Device>) {
     let render = device::list(Flow::Render).unwrap_or_default();
-    let physical: Vec<_> = render.iter().filter(|d| !d.is_virtual()).collect();
+    let devices = config.output_devices(&render);
     let current = config.output_device.as_deref();
-    let labels = device::labels(physical.iter().map(|d| d.name.as_str()));
-    let label = physical
+    let labels = device::labels(devices.iter().map(|d| d.name.as_str()));
+    let label = devices
         .iter()
         .zip(&labels)
         .find(|(d, _)| Some(d.id.as_str()) == current)
@@ -366,7 +366,7 @@ pub(crate) fn output_choices(config: &crate::config::Config) -> (String, Vec<Dev
         title: "Your usual default headphones or speakers".into(),
         selected: current.is_none(),
     }];
-    list.extend(physical.iter().zip(&labels).map(|(d, l)| Device {
+    list.extend(devices.iter().zip(&labels).map(|(d, l)| Device {
         id: d.id.as_str().into(),
         label: l.as_str().into(),
         title: d.name.as_str().into(),

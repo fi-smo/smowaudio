@@ -47,6 +47,11 @@ impl DeviceInfo {
         VIRTUAL_HARDWARE.iter().any(|v| self.hardware.contains(v))
     }
 
+    /// One of VB-Audio's virtual cables, whose sound comes out of its recording side.
+    pub fn is_cable(&self) -> bool {
+        self.hardware.contains("VB-Audio") && self.hardware.contains("Cable")
+    }
+
     /// Whether Smowaudio may pick the device on its own: not virtual, and not a Bluetooth
     /// headset's Hands-Free side, which would silence the headphones (see [`is_hands_free`]).
     fn automatic_ok(&self) -> bool {

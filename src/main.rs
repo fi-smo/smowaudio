@@ -279,6 +279,7 @@ pub(crate) fn set_devices_now(
             channel.source = sources.get(i).cloned().flatten();
             channel.sink = sinks.get(i).cloned().flatten();
         }
+        c.drop_output_in_use(&device::list(Flow::Render).unwrap_or_default());
     });
     {
         let mut config = state.config.lock();
@@ -322,7 +323,10 @@ pub(crate) fn set_windows_defaults_enabled(state: &AppState, enabled: bool) -> C
             let physical = |flow: Flow, id: &Option<String>| {
                 device::resolve_physical(flow, id.as_deref(), None).ok().and_then(|d| device::device_id(&d).ok())
             };
-            let output = physical(Flow::Render, &config.output_device);
+            // Not a cable picked as the output: only the app reading it would hear Windows.
+            let render = device::list(Flow::Render).unwrap_or_default();
+            let own_output = config.output_device.clone().filter(|id| !render.iter().any(|d| &d.id == id && d.is_virtual()));
+            let output = physical(Flow::Render, &own_output);
             let mic = physical(Flow::Capture, &config.mic_device);
             let restore = WindowsDefaults {
                 playback: previous.playback.or_else(|| output.clone()),

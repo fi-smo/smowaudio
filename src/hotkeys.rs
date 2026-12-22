@@ -382,11 +382,11 @@ fn device_volume(state: &AppState, op: &str, fine: bool) -> Option<Osd> {
     })
 }
 
-/// Moves the output to the next or previous connected headphones/speakers.
+/// Moves the output to the next or previous one in the output picker.
 fn cycle_output(state: &AppState, direction: isize) -> Option<Osd> {
-    let devices = device::list(Flow::Render).ok()?;
-    let physical: Vec<_> = devices.into_iter().filter(|d| !d.is_virtual()).collect();
-    if physical.is_empty() {
+    let render = device::list(Flow::Render).ok()?;
+    let devices = state.config.lock().output_devices(&render);
+    if devices.is_empty() {
         return None;
     }
     let current = {
@@ -395,13 +395,13 @@ fn cycle_output(state: &AppState, direction: isize) -> Option<Osd> {
             .ok()
             .and_then(|d| device::device_id(&d).ok())
     };
-    let len = physical.len() as isize;
-    let next = match current.and_then(|id| physical.iter().position(|d| d.id == id)) {
+    let len = devices.len() as isize;
+    let next = match current.and_then(|id| devices.iter().position(|d| d.id == id)) {
         Some(i) => (i as isize + direction).rem_euclid(len) as usize,
         None => 0,
     };
-    let device = &physical[next];
-    let name = device::labels(physical.iter().map(|d| d.name.as_str())).swap_remove(next);
+    let device = &devices[next];
+    let name = device::labels(devices.iter().map(|d| d.name.as_str())).swap_remove(next);
     state.set_output(Some(device.id.clone()));
     Some(Osd {
         group: "output",

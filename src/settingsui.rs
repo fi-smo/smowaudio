@@ -515,7 +515,7 @@ fn device_rows(config: &Config, render: &[DeviceInfo], capture: &[DeviceInfo], m
         plain("Filtered by the chain in the Mic tab, then sent to the Virtual Mic.")
     };
     let playback = vec![
-        row("output", "Headphones / speakers", -1, physical(render), "Automatic (your usual default)", plain("Where every channel is mixed down to.")),
+        row("output", "Headphones / speakers", -1, config.output_devices(render), "Automatic (your usual default)", plain("Where every channel is mixed down to.")),
         row("mic", "Microphone", -1, physical(capture), "Automatic (your usual default)", mic_help),
     ];
     let mut cable_rows = vec![row(

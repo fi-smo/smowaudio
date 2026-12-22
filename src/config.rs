@@ -317,6 +317,45 @@ impl Config {
         }
     }
 
+    /// The devices the user can play to: every physical one, and any virtual cable no channel or
+    /// the Virtual Mic uses, for an app that takes the mix from there (BlueCaster sending it to
+    /// earbuds over LHDC, a recorder). A cable in use would feed the mix back into itself.
+    pub fn output_devices(&self, render: &[DeviceInfo]) -> Vec<DeviceInfo> {
+        let in_use = self.cables_in_use(render);
+        render
+            .iter()
+            .filter(|d| {
+                !d.is_virtual()
+                    || (d.is_cable()
+                        && !in_use.contains(&d.hardware.to_lowercase())
+                        && pick(render, &d.hardware).is_some_and(|p| p.id == d.id))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The hardware names (lowercase) of the cables the channels and the Virtual Mic play through.
+    fn cables_in_use(&self, devices: &[DeviceInfo]) -> HashSet<String> {
+        self.channels
+            .iter()
+            .flat_map(|c| [&c.source, &c.sink])
+            .chain(std::iter::once(&self.mic_sink))
+            .flatten()
+            .filter_map(|id| devices.iter().find(|d| &d.id == id))
+            .map(|d| d.hardware.to_lowercase())
+            .collect()
+    }
+
+    /// Goes back to Automatic when the output is a cable a channel or the Virtual Mic now uses:
+    /// the mix would go round in circles.
+    pub fn drop_output_in_use(&mut self, render: &[DeviceInfo]) {
+        let in_use = self.cables_in_use(render);
+        let output = render.iter().find(|d| Some(&d.id) == self.output_device.as_ref());
+        if output.is_some_and(|d| in_use.contains(&d.hardware.to_lowercase())) {
+            self.output_device = None;
+        }
+    }
+
     /// The physical devices and cables the engine would use right now. When a part changes (e.g.
     /// headphones plugged in while following the Windows default), the streams using it reopen.
     pub fn device_fingerprint(&self) -> DeviceFingerprint {
@@ -383,7 +422,7 @@ impl Config {
     }
 
     /// Gives every channel (and the Virtual Mic) that has no cable yet its preferred VB-Audio
-    /// cable, if installed and not already used elsewhere. Existing assignments never change,
+    /// cable, if installed and not already used elsewhere (the output counts too). Existing assignments never change,
     /// so installing another cable later just fills the channel still missing one.
     fn auto_assign_cables(&mut self) {
         let (Ok(renders), Ok(captures)) = (device::list(Flow::Render), device::list(Flow::Capture)) else {
@@ -396,6 +435,7 @@ impl Config {
             .iter()
             .filter_map(|c| c.source.as_deref())
             .chain(self.mic_sink.as_deref())
+            .chain(self.output_device.as_deref())
             .filter_map(hardware_of)
             .collect();
 
@@ -441,6 +481,45 @@ mod tests {
         let mut c = ChannelConfig { source: Some(source.into()), sink: Some(format!("{source}-sink")), ..Default::default() };
         c.settings.volume = volume;
         c
+    }
+
+    fn render(id: &str, name: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            name: name.into(),
+            flow: Flow::Render,
+            is_default: false,
+            hardware: device::split_name(name).1.into(),
+            hands_free: false,
+        }
+    }
+
+    #[test]
+    fn a_cable_nothing_uses_can_be_the_output() {
+        let devices = [
+            render("speakers", "Speakers (Realtek(R) Audio)"),
+            render("a", "CABLE-A Input (VB-Audio Cable A)"),
+            render("c", "CABLE-C Input (VB-Audio Cable C)"),
+            render("cable", "CABLE Input (VB-Audio Virtual Cable)"),
+            render("16ch", "CABLE In 16ch (VB-Audio Virtual Cable)"),
+            render("hifi", "Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)"),
+            render("vaio", "Voicemeeter Input (VB-Audio Voicemeeter VAIO)"),
+            render("sonar", "SteelSeries Sonar - Gaming (SteelSeries Sonar Virtual Audio Device)"),
+        ];
+        let sink = |id: &str| ChannelConfig { sink: Some(id.into()), ..Default::default() };
+        let ids = |c: &Config| c.output_devices(&devices).into_iter().map(|d| d.id).collect::<Vec<_>>();
+        let mut config =
+            Config { channels: vec![sink("a"), sink("cable")], mic_sink: Some("c".into()), ..Default::default() };
+        assert_eq!(ids(&config), ["speakers", "hifi"]);
+
+        // Kept while free; dropped once a channel takes the same cable.
+        config.output_device = Some("hifi".into());
+        config.drop_output_in_use(&devices);
+        assert_eq!(config.output_device.as_deref(), Some("hifi"));
+        config.channels[1] = sink("hifi");
+        config.drop_output_in_use(&devices);
+        assert_eq!(config.output_device, None);
+        assert_eq!(ids(&config), ["speakers", "cable"], "the freed cable, without its 16-channel twin");
     }
 
     #[test]
