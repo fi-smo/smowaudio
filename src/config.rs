@@ -71,6 +71,8 @@ pub struct Config {
     pub output_masters: BTreeMap<String, OutputMaster>,
     /// Install updates without asking: right after start, or once nothing has played for a while.
     pub auto_update: bool,
+    /// Tell the browser extension how late the sound is, so it delays the video to match.
+    pub video_sync: bool,
     /// The output device and live channel meters on the taskbar, left of the notification area.
     pub taskbar_widget: bool,
     /// What the taskbar widget shows.
@@ -210,6 +212,7 @@ impl Default for Config {
             master_per_output: true,
             output_masters: BTreeMap::new(),
             auto_update: true,
+            video_sync: false,
             taskbar_widget: true,
             taskbar_parts: TaskbarParts::default(),
             taskbar_monitors: TaskbarMonitors::default(),

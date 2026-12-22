@@ -166,6 +166,7 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
                 }
             }
             "auto_update" => c.auto_update = on,
+            "video_sync" => c.video_sync = on,
             "taskbar_widget" => c.taskbar_widget = on,
             // "taskbar_part:mic" and the like: what the taskbar widget shows.
             other => {
@@ -176,6 +177,9 @@ pub fn wire(window: &MainWindow, app: &AppHandle) {
         });
         if name.as_str() == "auto_update" && on {
             crate::updates::install_when_idle(&handle);
+        }
+        if name.as_str() == "video_sync" {
+            crate::videosync::set_enabled(&handle, on);
         }
         if name.as_str() == "taskbar_widget" {
             crate::taskbar::set_enabled(&handle, on);
@@ -1182,6 +1186,7 @@ pub fn refresh(
     window.set_health(h);
     window.set_delay(delay());
     window.set_launch_at_login(config.launch_at_login);
+    window.set_video_sync(config.video_sync);
     window.set_taskbar_widget(config.taskbar_widget);
     let parts: Vec<crate::ui::WidgetPart> = crate::config::TaskbarParts::ALL
         .iter()

@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 270px; margin: 0; padding: 14px 16px; font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  header, .row { display: flex; align-items: center; justify-content: space-between; }
+  #total { margin: 12px 0 2px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #parts { margin: 0 0 14px; padding: 0; list-style: none; opacity: .75; font-variant-numeric: tabular-nums; }
+  #parts li { display: flex; justify-content: space-between; }
+  input[type=range] { width: 100%; margin: 6px 0 2px; }
+  output { font-variant-numeric: tabular-nums; }
+  small { opacity: .7; }
+</style>
+<header><h1>Video sync</h1><label><input type="checkbox" id="enabled"> On</label></header>
+<div id="total" aria-live="polite">…</div>
+<ul id="parts"></ul>
+<label class="row" for="trim"><span>Fine-tune</span><output id="trimText" for="trim"></output></label>
+<input type="range" id="trim" min="-200" max="200" step="10">
+<small>Lips move before the voice: go right. After it: go left.</small>
+<script src="popup.js"></script>

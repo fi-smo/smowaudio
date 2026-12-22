@@ -311,6 +311,16 @@ impl Engine {
         meters
     }
 
+    /// How much sound is waiting in the buffer of the channel browsers play on, in ms (Media, or
+    /// Game without a Media cable).
+    pub fn browser_buffer_ms(&self) -> f64 {
+        let bridges = self.shared.bridges.lock();
+        ["Media", "Game"]
+            .iter()
+            .find_map(|channel| bridges.iter().find(|(name, _)| name == channel))
+            .map_or(0.0, |(_, stats)| stats.avg_fill_frames.load(Ordering::Relaxed) as f64 / 48.0)
+    }
+
     /// Runs `body` on a named thread, retrying every second until the engine stops.
     fn supervise(&mut self, name: &str, mut body: impl FnMut(&AtomicBool) -> Result<()> + Send + 'static) {
         self.supervise_with(name, || (), move |_, stop| body(stop));

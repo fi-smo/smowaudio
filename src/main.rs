@@ -19,6 +19,7 @@ mod icons;
 mod instance;
 mod osd;
 mod updates;
+mod videosync;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -568,6 +569,7 @@ fn main() {
     });
 
     watch_devices(app);
+    videosync::set_enabled(&app, app.state().config.lock().video_sync);
 
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
